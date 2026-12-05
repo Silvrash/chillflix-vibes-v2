@@ -9,12 +9,19 @@ const CHIPS: Array<{ value: SearchScope; label: string }> = [
   { value: "all", label: "All" },
   { value: "movie", label: "Movies" },
   { value: "tv", label: "Shows" },
+  { value: "anime", label: "Anime" },
   { value: "person", label: "People" },
 ];
 
 export interface SearchScopeChipsProps {
   scope: SearchScope;
   onScopeChange: (scope: SearchScope) => void;
+  /**
+   * How many TMDB holds of each kind. There is deliberately no anime figure: that
+   * chip narrows the page of series already fetched (see `SearchScope`), so the
+   * only number available is how many anime were on that page, and printing it
+   * beside three counts that mean "in all" would read as the same claim.
+   */
   counts?: Partial<Record<SearchKind, number>>;
   className?: string;
 }
@@ -69,7 +76,7 @@ export function SearchScopeChips({ scope, onScopeChange, counts, className }: Se
     >
       {CHIPS.map((chip, index) => {
         const active = chip.value === scope;
-        const count = chip.value === "all" ? undefined : counts?.[chip.value];
+        const count = chip.value === "all" || chip.value === "anime" ? undefined : counts?.[chip.value];
 
         return (
           <button

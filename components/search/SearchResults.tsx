@@ -23,16 +23,22 @@ export function SearchResults({ state, scope, onScopeChange, onNavigate, seeAll 
   const showMovies = scope === "all" || scope === "movie";
   const showShows = scope === "all" || scope === "tv";
   const showPeople = scope === "all" || scope === "person";
+  const showAnime = scope === "anime";
 
   const movies = showMovies ? state.movies : [];
-  const shows = showShows ? state.shows : [];
+  // Under "All" the anime are already here, inside Shows — the chip narrows that row rather than
+  // adding one, so there is no scope in which both are drawn and nothing is printed twice.
+  const shows = showShows ? state.shows : showAnime ? state.anime : [];
   const people = showPeople ? state.people : [];
   const visible = movies.length + shows.length + people.length;
 
   // What TMDB matched, not what fits on this screen: these rails hold one page per type, and the
   // hand-off below is what leads to the remainder.
-  const matched =
-    (showMovies ? state.totals.movie : 0) + (showShows ? state.totals.tv : 0) + (showPeople ? state.totals.person : 0);
+  // Anime is the exception: TMDB counted the series it matched, not the anime among them, so the
+  // only honest figure for that chip is what is on screen.
+  const matched = showAnime
+    ? shows.length
+    : (showMovies ? state.totals.movie : 0) + (showShows ? state.totals.tv : 0) + (showPeople ? state.totals.person : 0);
 
   if (state.isPending) {
     return (
@@ -87,7 +93,7 @@ export function SearchResults({ state, scope, onScopeChange, onNavigate, seeAll 
       )}
 
       <MediaRail title="Movies" items={withoutTop(movies)} {...rail} />
-      <MediaRail title="Shows" items={withoutTop(shows)} {...rail} />
+      <MediaRail title={showAnime ? "Anime" : "Shows"} items={withoutTop(shows)} {...rail} />
       <MediaRail title="People" items={withoutTop(people)} {...rail} />
 
       <div className="mt-10 border-t border-white/10 pt-6">

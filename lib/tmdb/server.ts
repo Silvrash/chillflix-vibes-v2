@@ -1,5 +1,6 @@
 import "server-only";
 
+import { isAnime } from "./anime";
 import { MediaType } from "./queries";
 
 /**
@@ -48,21 +49,6 @@ export function getTrending<T>(mediaType: MediaType, timeWindow: "day" | "week" 
 }
 
 /**
- * The two conditions that make a series anime here, applied to a list TMDB will
- * not filter for us.
- *
- * Exactly what `animeOnly` puts on a /discover query (see `filterStateToParams`):
- * the animation genre and a Japanese original language. Kept to those two so the
- * trending row below and the category rows beside it mean the same thing by the
- * word — a row that quietly used a wider rule would show titles the rest of the
- * section denies are anime.
- */
-const ANIMATION_GENRE = 16;
-
-function isAnime(item: { genre_ids?: number[]; original_language?: string }): boolean {
-  return item.original_language === "ja" && Boolean(item.genre_ids?.includes(ANIMATION_GENRE));
-}
-
 /**
  * What is trending right now, narrowed to anime.
  *

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { isAnime } from "@/lib/tmdb/anime";
 import { getSearchMoviesQuery, getSearchTVSeriesQuery } from "@/lib/tmdb/queries";
 import {
   getSearchPeopleQuery,
@@ -12,7 +13,13 @@ import {
   type SearchResult,
 } from "./search-queries";
 
-export type SearchScope = "all" | SearchKind;
+/**
+ * `anime` is not a fourth kind of result — it is the series list with everything
+ * but anime taken out (see lib/tmdb/anime.ts). TMDB's /search/tv takes no genre
+ * or language filter, so the narrowing happens here, over the page of series
+ * already fetched, which is why the chip costs no extra request.
+ */
+export type SearchScope = "all" | SearchKind | "anime";
 
 const DEBOUNCE_MS = 350;
 const MIN_TERM_LENGTH = 2;
@@ -40,6 +47,8 @@ export interface SearchResultsState {
   isError: boolean;
   movies: SearchResult[];
   shows: SearchResult[];
+  /** The anime among `shows`, not a list of its own — see `SearchScope`. */
+  anime: SearchResult[];
   people: SearchResult[];
   /** How many TMDB holds of each type — not how many of them fit in this one page of rows. */
   totals: Record<SearchKind, number>;
@@ -58,11 +67,10 @@ export interface SeeAllDestination {
  * route of its own, so it hands off to the default destination like `all` does.
  */
 export function getSeeAllDestination(scope: SearchScope, term: string): SeeAllDestination {
-  const shows = scope === "tv";
-  return {
-    href: `${shows ? "/tv" : "/movies"}?q=${encodeURIComponent(term)}`,
-    label: shows ? "See all series results" : "See all movie results",
-  };
+  const query = `?q=${encodeURIComponent(term)}`;
+  if (scope === "anime") return { href: `/anime${query}`, label: "See all anime results" };
+  if (scope === "tv") return { href: `/tv${query}`, label: "See all series results" };
+  return { href: `/movies${query}`, label: "See all movie results" };
 }
 
 export function useSearchResults(input: string, scope: SearchScope): SearchResultsState {
@@ -96,6 +104,12 @@ export function useSearchResults(input: string, scope: SearchScope): SearchResul
 
   const movies = useMemo(() => (enabled ? (movieQuery.data?.results ?? []).map(toMovieResult) : []), [enabled, movieQuery.data]);
   const shows = useMemo(() => (enabled ? (showQuery.data?.results ?? []).map(toShowResult) : []), [enabled, showQuery.data]);
+  // Filtered before mapping, not after: `SearchResult` keeps genre *names* and drops the original
+  // language, and `isAnime` wants the raw ids and the language code TMDB returned.
+  const anime = useMemo(
+    () => (enabled ? (showQuery.data?.results ?? []).filter(isAnime).map(toShowResult) : []),
+    [enabled, showQuery.data],
+  );
   const people = useMemo(
     () => (enabled ? (peopleQuery.data?.results ?? []).map(toPersonResult) : []),
     [enabled, peopleQuery.data],
@@ -117,11 +131,14 @@ export function useSearchResults(input: string, scope: SearchScope): SearchResul
     const candidates: SearchResult[] = [];
     if (scope === "all" || scope === "movie") candidates.push(...movies.slice(0, TOP_RESULT_WINDOW));
     if (scope === "all" || scope === "tv") candidates.push(...shows.slice(0, TOP_RESULT_WINDOW));
+    // Narrowed to anime, the headline has to come from the narrowed list too, or the one card the
+    // eye lands on first is the thing the chip just said to hide.
+    if (scope === "anime") candidates.push(...anime.slice(0, TOP_RESULT_WINDOW));
 
     const withArtwork = candidates.filter((result) => result.imagePath || result.backdropPath);
     if (!withArtwork.length) return null;
     return withArtwork.reduce((best, result) => (result.popularity > best.popularity ? result : best));
-  }, [movies, shows, scope]);
+  }, [movies, shows, anime, scope]);
 
   const hasData = Boolean(movieQuery.data || showQuery.data || peopleQuery.data);
   const isFetching = movieQuery.isFetching || showQuery.isFetching || peopleQuery.isFetching;
@@ -135,6 +152,7 @@ export function useSearchResults(input: string, scope: SearchScope): SearchResul
     isError: movieQuery.isError && showQuery.isError && peopleQuery.isError,
     movies,
     shows,
+    anime,
     people,
     totals,
     topResult,
