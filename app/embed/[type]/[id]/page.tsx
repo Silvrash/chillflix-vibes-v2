@@ -1,6 +1,15 @@
 import type { Metadata } from "next";
-import { MOVIE_SERVERS, STREAM_SERVERS, getAnimeServers, type StreamServer } from "@/lib/streaming/vidsrc";
-import { MediaType } from "@/lib/tmdb/queries";
+import { getAnimeChain } from "@/lib/streaming/anime-chain";
+import {
+  MOVIE_SERVERS,
+  STREAM_SERVERS,
+  absoluteEpisode,
+  getAnimeServers,
+  resolveChainEpisode,
+  type StreamServer,
+} from "@/lib/streaming/vidsrc";
+import { MediaType, type TVDetails } from "@/lib/tmdb/queries";
+import { getDetails } from "@/lib/tmdb/server";
 
 /**
  * Chrome-less player page, built for the TV app.
@@ -161,16 +170,41 @@ function requestedIndex(servers: StreamServer[], player: string | undefined, ser
   return clampToLineup(parseInt(server ?? "", 10), servers);
 }
 
-export default function EmbedPage({ params, searchParams }: EmbedPageProps) {
+/**
+ * The AniList entry and episode that actually hold this position, for the
+ * vidnest slot — the same remapping the watch page does, done here because the
+ * native apps send a TMDB season and episode and know nothing of AniList's
+ * per-cour numbering. See lib/streaming/anime-chain.ts for why they differ.
+ *
+ * Everything is best-effort: any step that fails leaves the TMDB episode in
+ * place, which is what this route sent before, so a slow or unreachable AniList
+ * costs the remapping and never the frame.
+ */
+async function resolveAnimePosition(tmdbId: number, anilistId: number, season: number, episode: number) {
+  try {
+    // Only a show TMDB files across several seasons needs its episode counts
+    // fetched; one season means the TMDB episode is already the absolute one.
+    const seasons = season > 1 ? (await getDetails<TVDetails>(MediaType.tv, tmdbId)).seasons : undefined;
+    const chain = await getAnimeChain(anilistId);
+    return resolveChainEpisode(chain, absoluteEpisode(seasons, season, episode)) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export default async function EmbedPage({ params, searchParams }: EmbedPageProps) {
   const type = params.type === MediaType.tv ? MediaType.tv : MediaType.movie;
   const id = parseInt(params.id, 10);
   const season = parsePosition(searchParams.season, 0);
   const episode = parsePosition(searchParams.episode, 1);
   const anilistId = searchParams.anilist ? parseInt(searchParams.anilist, 10) : null;
 
+  const animeEpisode =
+    anilistId && type === MediaType.tv ? await resolveAnimePosition(id, anilistId, season, episode) : undefined;
+
   // Same lineups as the watch page: anime leads with vidnest, movies use the
   // two most reliable players, other TV gets the full list.
-  const servers = anilistId ? getAnimeServers(anilistId) : type === MediaType.tv ? STREAM_SERVERS : MOVIE_SERVERS;
+  const servers = anilistId ? getAnimeServers(anilistId, animeEpisode) : type === MediaType.tv ? STREAM_SERVERS : MOVIE_SERVERS;
 
   const server = servers[requestedIndex(servers, searchParams.player, searchParams.server)];
 

@@ -4,7 +4,16 @@ import { MediaRail } from "@/components/media/MediaRail";
 import { Spinner } from "@/components/ui/Spinner";
 import { getLastWatched, getPreferredServer, setLastWatched, setPreferredServer } from "@/lib/storage";
 import { tmdbGetFn } from "@/lib/tmdb/client";
-import { MOVIE_SERVERS, STREAM_SERVERS, getAnimeServers, serverIndexById, type StreamServer } from "@/lib/streaming/vidsrc";
+import {
+  MOVIE_SERVERS,
+  STREAM_SERVERS,
+  absoluteEpisode,
+  getAnimeServers,
+  resolveChainEpisode,
+  serverIndexById,
+  type AnimeChainEntry,
+  type StreamServer,
+} from "@/lib/streaming/vidsrc";
 import { getTMDBImageUrl } from "@/lib/tmdb/images";
 import {
   MediaType,
@@ -368,7 +377,7 @@ export function WatchView({ id, type }: WatchViewProps) {
   // opened first its AniList id to the other, and that id now picks the player.
   const animeId = useQuery({
     queryKey: ["anime-id", type, id],
-    queryFn: async (): Promise<{ anilistId: number | null }> => {
+    queryFn: async (): Promise<{ anilistId: number | null; chain?: AnimeChainEntry[] }> => {
       const res = await fetch(`/api/anime-id/${id}?type=${type}`);
       if (!res.ok) return { anilistId: null };
       return res.json();
@@ -377,6 +386,26 @@ export function WatchView({ id, type }: WatchViewProps) {
     staleTime: Infinity,
   });
   const anilistId = animeId.data?.anilistId ?? null;
+
+  /**
+   * Which AniList entry plays, and its own episode number.
+   *
+   * AniList ids a cour, TMDB ids a show: Tokyo Revengers is one sixty-three
+   * episode season on TMDB and four entries of 24/13/13/13 on AniList, so the
+   * TMDB episode is only the AniList episode for the length of the first one.
+   * Past that, handing vidnest the TMDB number asks the first entry for an
+   * episode it does not have and the frame comes up empty — which is what
+   * /watch/tv/105009?season=1&episode=27 did.
+   *
+   * The run is fetched once per show with the ids; this picks a position in it,
+   * so moving between episodes costs no request. `null` from either step means
+   * the TMDB episode goes through untouched, exactly as it did before.
+   */
+  const animeEpisode = useMemo(() => {
+    if (!isTv || !anilistId) return undefined;
+    const absolute = absoluteEpisode(tv.data?.seasons, season, episode);
+    return resolveChainEpisode(animeId.data?.chain, absolute) ?? undefined;
+  }, [isTv, anilistId, tv.data?.seasons, season, episode, animeId.data?.chain]);
 
   // What the season control can offer. Gating the control on the options
   // themselves shows it whenever there is somewhere else to go, and hides it
@@ -631,8 +660,8 @@ export function WatchView({ id, type }: WatchViewProps) {
   // back to its own media type's lineup the way the embed route does, where
   // `getAnimeServers(null)` would instead put a third player under a film.
   const servers = useMemo<StreamServer[]>(
-    () => (anilistId ? getAnimeServers(anilistId) : isTv ? STREAM_SERVERS : MOVIE_SERVERS),
-    [isTv, anilistId],
+    () => (anilistId ? getAnimeServers(anilistId, animeEpisode) : isTv ? STREAM_SERVERS : MOVIE_SERVERS),
+    [isTv, anilistId, animeEpisode],
   );
   // A remembered provider need not be in this lineup at all — vidnest on a film,
   // vidsrc.to on the shorter movie lineup — and then the main player is what
@@ -1244,6 +1273,39 @@ function SeasonStatusFooter({
   );
 }
 
+/**
+ * Keeps the episode that is playing in view in the list beside the player.
+ *
+ * Landing on a deep link (…?episode=27) or pressing Next used to leave the list
+ * wherever it was, so the row that is playing could be a screenful away —
+ * on a sixty-three episode season, several.
+ *
+ * Only from `lg` up, where the list is a column beside a player that is sticky:
+ * the page scrolls under the player and the player stays. Narrower than that the
+ * list is stacked below the player, and scrolling a row up to the viewport would
+ * push what is playing off the top of it.
+ *
+ * `block: "nearest"` so a row already on screen is left alone — no scroll at all
+ * for the common case of picking the next episode in a short season — and the
+ * motion is dropped for anyone who has asked for less of it.
+ */
+function useScrollActiveIntoView(current: number, count: number) {
+  const activeRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const node = activeRef.current;
+    if (!node || typeof window === "undefined") return;
+    if (!window.matchMedia("(min-width: 1024px)").matches) return;
+
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    node.scrollIntoView({ block: "nearest", behavior: still ? "auto" : "smooth" });
+    // `count` is in here so a season change re-runs this once its own episodes
+    // have rendered: the episode number alone can be unchanged across the swap.
+  }, [current, count]);
+
+  return activeRef;
+}
+
 function EpisodeList({
   episodes,
   loading,
@@ -1255,6 +1317,8 @@ function EpisodeList({
   current: number;
   onSelect: (episode: number) => void;
 }) {
+  const activeRef = useScrollActiveIntoView(current, episodes.length);
+
   if (loading) {
     return (
       <div className="flex justify-center rounded-2xl border border-white/10 bg-white/[0.02] py-16">
@@ -1273,10 +1337,11 @@ function EpisodeList({
 
   return (
     // The list scrolls with the page rather than inside itself — one scrollbar
-    // on the page, not a second nested one — which is also why nothing here
-    // scrolls the active episode into view: there is no container scroll to
-    // move, and moving the page under a viewer who just pressed Next would take
-    // the player off screen.
+    // on the page, not a second nested one. Which is why bringing the active
+    // episode into view is a page scroll, and why `useScrollActiveIntoView`
+    // only does it from `lg` up: there the player is sticky and stays put while
+    // this column moves under it, and below that breakpoint the list sits under
+    // the player, so the same scroll would push what is playing off screen.
     <div className="space-y-2.5">
       {episodes.map((ep, index) => {
         const active = ep.episode_number === current;
@@ -1289,6 +1354,7 @@ function EpisodeList({
           // looking at two different kinds of thing.
           <button
             key={ep.id}
+            ref={active ? activeRef : undefined}
             type="button"
             onClick={() => onSelect(ep.episode_number)}
             disabled={air.upcoming}

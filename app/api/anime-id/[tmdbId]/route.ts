@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getAnimeChain } from "@/lib/streaming/anime-chain";
 
 /**
  * Resolve a TMDB id to its AniList / MyAnimeList id via ani.zip.
@@ -17,10 +18,15 @@ import { NextRequest, NextResponse } from "next/server";
  * The parameter is optional on purpose: sideloaded Android TV and macOS builds
  * request the bare `/api/anime-id/<id>` and cannot be updated remotely, so that
  * form keeps its existing unvalidated behaviour.
+ *
+ * `chain` is additive, for the same reason: it lists the AniList entries that
+ * make up the run, in order, so a caller can map a TMDB episode onto the entry
+ * that holds it. Builds that predate it ignore a field they do not read, and
+ * `anilistId` and `malId` still mean exactly what they meant.
  */
 const WEEK = 60 * 60 * 24 * 7;
 
-const NO_MAPPING = { anilistId: null, malId: null };
+const NO_MAPPING = { anilistId: null, malId: null, chain: [] };
 
 /**
  * ani.zip reports the AniList format, of which only "MOVIE" is reached through
@@ -57,9 +63,19 @@ export async function GET(request: NextRequest, { params }: { params: { tmdbId: 
     const data = await res.json();
     const mappings = data?.mappings ?? {};
     const matched = !mediaType || belongsToMediaType(mappings.type, mediaType);
-    return NextResponse.json(matched ? { anilistId: mappings.anilist_id ?? null, malId: mappings.mal_id ?? null } : NO_MAPPING, {
-      headers: { "Cache-Control": `public, s-maxage=${WEEK}, stale-while-revalidate=86400` },
-    });
+    if (!matched) return NextResponse.json(NO_MAPPING);
+
+    const anilistId = mappings.anilist_id ?? null;
+    // The whole run, so the caller can turn a TMDB episode into the AniList
+    // entry that actually holds it. Sent with the ids rather than resolved here
+    // because it is per-show and the position is per-episode: one request then
+    // covers every episode of the show instead of one per Next click.
+    const chain = anilistId ? await getAnimeChain(anilistId) : [];
+
+    return NextResponse.json(
+      { anilistId, malId: mappings.mal_id ?? null, chain },
+      { headers: { "Cache-Control": `public, s-maxage=${WEEK}, stale-while-revalidate=86400` } },
+    );
   } catch {
     return NextResponse.json(NO_MAPPING);
   }
