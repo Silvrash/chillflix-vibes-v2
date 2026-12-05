@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Clock, Loader2, Users } from "lucide-react";
+import { partyErrorMessage } from "@/lib/party/client";
 import { listLiveRooms, roomWatchHref } from "@/lib/party/rooms";
 import type { PartyRoom } from "@/lib/party/types";
 import { getTMDBImageUrl } from "@/lib/tmdb/images";
@@ -40,8 +41,9 @@ export function RoomBrowser() {
       setError(null);
     } catch (cause) {
       // Almost always the table not existing yet — the one setup step this
-      // feature needs — so the message says so instead of printing a PostgREST code.
-      setError(cause instanceof Error ? cause.message : "Could not reach the party service.");
+      // feature needs — but the exact text is what tells that apart from a bad
+      // key, so it is shown rather than replaced with a guess.
+      setError(partyErrorMessage(cause));
     }
   }, []);
 

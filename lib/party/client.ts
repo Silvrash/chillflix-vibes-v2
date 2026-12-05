@@ -14,12 +14,24 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
  * itself. That is the point of choosing Supabase over a socket server of our
  * own: this app deploys as a container, as a Mac, iOS and Windows build, and as
  * a page on a television, and all of them can open a websocket to Supabase
- * without this project running or proxying anything. The anon key is designed
- * to be public; what it may do is fixed by the row-level security policies in
+ * without this project running or proxying anything. The key is designed to be
+ * public; what it may do is fixed by the row-level security policies in
  * supabase/watch-party.sql.
+ *
+ * Two names for that key, because Supabase renamed it. New projects issue a
+ * "publishable" key (`sb_publishable_…`) where older ones issued an "anon" key
+ * (a JWT), and both are the same thing as far as this app is concerned: the
+ * public identity that RLS judges. The publishable name is read first, since
+ * that is what the console hands out now, and the older name still works so
+ * that an existing deployment does not break on upgrade.
+ *
+ * Both are spelled out in full rather than looked up from a list: Next inlines
+ * NEXT_PUBLIC_* by substituting the literal `process.env.X` it finds in the
+ * source, so a name assembled at runtime is a name that is never replaced, and
+ * the value would arrive as undefined in the browser.
  */
 const URL_ENV = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const KEY_ENV = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+const KEY_ENV = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
 export function isPartyConfigured(): boolean {
   return Boolean(URL_ENV && KEY_ENV);
@@ -46,4 +58,28 @@ export function partyClient(): SupabaseClient {
     realtime: { params: { eventsPerSecond: 10 } },
   });
   return cached;
+}
+
+/**
+ * A readable message out of whatever Supabase threw.
+ *
+ * Its query errors are PostgrestError objects — `{ message, code, details,
+ * hint }` — and not instances of Error, so the usual `cause instanceof Error`
+ * check misses them and reports a generic failure instead of the one line that
+ * says what is actually wrong. That matters most on the very first run, where
+ * the likely causes (the table has not been created, or the key is wrong) are
+ * told apart only by this text.
+ */
+export function partyErrorMessage(cause: unknown): string {
+  if (typeof cause === "object" && cause !== null) {
+    const { message, code, hint } = cause as { message?: unknown; code?: unknown; hint?: unknown };
+    if (typeof message === "string" && message) {
+      const suffix = [typeof code === "string" && code ? `(${code})` : "", typeof hint === "string" ? hint : ""]
+        .filter(Boolean)
+        .join(" ");
+      return suffix ? `${message} ${suffix}` : message;
+    }
+  }
+  if (typeof cause === "string" && cause) return cause;
+  return "Could not reach the party service.";
 }

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Loader2, Users } from "lucide-react";
-import { isPartyConfigured } from "@/lib/party/client";
+import { isPartyConfigured, partyErrorMessage } from "@/lib/party/client";
 import { rememberHosting } from "@/lib/party/hosting";
 import { newRoomId, openRoom } from "@/lib/party/rooms";
 import type { PartyMedia } from "@/lib/party/types";
@@ -41,7 +41,7 @@ export function StartWatchParty({ media, onStarted }: StartWatchPartyProps) {
       rememberHosting(id);
       onStarted(id);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not open the room.");
+      setError(partyErrorMessage(cause));
     } finally {
       setBusy(false);
     }
