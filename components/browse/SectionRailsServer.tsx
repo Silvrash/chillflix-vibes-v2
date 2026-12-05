@@ -1,12 +1,13 @@
 import { HydrationBoundary, dehydrate } from "@tanstack/react-query";
 import { SectionRails, type SectionRailsProps } from "./SectionRails";
 import { makeQueryClient } from "@/lib/tmdb/query-client";
-import { getTrending } from "@/lib/tmdb/server";
+import { getTrending, getTrendingAnime } from "@/lib/tmdb/server";
 import {
   GetTrendingMoviesQueryKey,
   GetTrendingTVShowsQueryKey,
   MediaType,
   TimeWindow,
+  type TrendingItem,
   type TrendingResponse,
 } from "@/lib/tmdb/queries";
 
@@ -24,14 +25,26 @@ export async function SectionRailsServer(props: SectionRailsProps) {
 
   // Prefetch never rejects — React Query keeps the failure in the cache entry — so a trending feed
   // that is down costs the hero and nothing else, and the rows still render.
-  await queryClient.prefetchQuery({
+  const prefetch = queryClient.prefetchQuery({
     queryKey: [isMovie ? GetTrendingMoviesQueryKey : GetTrendingTVShowsQueryKey, { time_window: TimeWindow.day }],
     queryFn: () => getTrending<TrendingResponse>(props.mediaType, "day"),
   });
 
+  // The anime section's trending row is resolved here rather than in the browser: narrowing
+  // /trending to anime costs several requests (see `getTrendingAnime`), and a row near the top of
+  // the page should not be the last thing to arrive. Alongside the prefetch, not after it — they
+  // share no data, and run one after the other they would add their waits together.
+  //
+  // It cannot fail the page: `getTrendingAnime` drops the pages that failed, and an empty list
+  // draws no row at all.
+  const [, trendingAnime] = await Promise.all([
+    prefetch,
+    props.animeOnly ? getTrendingAnime<TrendingItem>() : Promise.resolve(undefined),
+  ]);
+
   return (
     <HydrationBoundary state={dehydrate(queryClient)}>
-      <SectionRails {...props} />
+      <SectionRails {...props} trendingAnime={trendingAnime} />
     </HydrationBoundary>
   );
 }

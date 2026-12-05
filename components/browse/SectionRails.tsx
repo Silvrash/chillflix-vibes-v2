@@ -2,9 +2,10 @@ import { DiscoverRail } from "@/components/home/DiscoverRail";
 import { Hero } from "@/components/home/Hero";
 import { NetworkRail } from "@/components/home/NetworkRail";
 import { ShownTitlesProvider } from "@/components/home/shown-titles";
+import { TrendingAnimeRail } from "@/components/home/TrendingAnimeRail";
 import { TrendingRail } from "@/components/home/TrendingRail";
 import type { HomeNetworkTile, HomeRail } from "@/components/home/rails";
-import type { MediaType } from "@/lib/tmdb/queries";
+import type { MediaType, TrendingItem } from "@/lib/tmdb/queries";
 
 /**
  * The shelves view of a browse section: a hero to look at, then one row per category — the way the
@@ -27,7 +28,7 @@ import type { MediaType } from "@/lib/tmdb/queries";
  * it, because its heading is a claim about TMDB's ranking and it is the one row that can give
  * nothing up.
  */
-const ORDER = { top: 0, hero: 1, firstDiscover: 2 };
+const ORDER = { top: 0, hero: 1, trendingAnime: 2, firstDiscover: 3 };
 
 export interface SectionRailsProps {
   /** The section's name. Carried as the page's only heading, for screen readers and crawlers. */
@@ -41,14 +42,31 @@ export interface SectionRailsProps {
    *
    * Omitted for anime on purpose: TMDB's trending list is per media type and cannot be filtered, so
    * a "Top 10 Anime" built from it would be the top ten *series* with the non-anime struck out —
-   * a ranking of a list it never ranked. The anime page leads with what has just aired instead.
+   * a ranking of a list it never ranked. Anime takes `trendingAnime` below instead, which draws the
+   * same feed without numbering it, and so says "these are trending" without claiming positions.
    */
   trendingTitle?: string;
   /** The network tiles, for the one section where TMDB's `with_networks` means anything. */
   networkTiles?: HomeNetworkTile[];
+  /**
+   * Today's trending series, already narrowed to anime on the server.
+   *
+   * The anime section's answer to the Top 10 the other two carry. It cannot use
+   * `trendingTitle` above, because that row is TMDB's ranking taken whole and
+   * this one is that ranking with most of it struck out — see `TrendingAnimeRail`.
+   */
+  trendingAnime?: TrendingItem[];
 }
 
-export function SectionRails({ heading, mediaType, animeOnly, rails, trendingTitle, networkTiles }: SectionRailsProps) {
+export function SectionRails({
+  heading,
+  mediaType,
+  animeOnly,
+  rails,
+  trendingTitle,
+  networkTiles,
+  trendingAnime,
+}: SectionRailsProps) {
   return (
     <div>
       {/* The page's name, hidden because on screen the hero's artwork already is the headline —
@@ -74,6 +92,10 @@ export function SectionRails({ heading, mediaType, animeOnly, rails, trendingTit
 
           {/* No "See all": this row's destination is the page it is already on. */}
           {trendingTitle ? <TrendingRail order={ORDER.top} title={trendingTitle} mediaType={mediaType} /> : null}
+
+          {trendingAnime?.length ? (
+            <TrendingAnimeRail order={ORDER.trendingAnime} title="Trending Now" items={trendingAnime} />
+          ) : null}
 
           {rails.map((rail, index) => (
             <DiscoverRail key={rail.title} order={index + ORDER.firstDiscover} {...rail} />
