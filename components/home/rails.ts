@@ -1,7 +1,7 @@
 import "server-only";
 import { createSerializer } from "nuqs/server";
 import { NETWORKS, NETWORK_PARAM, networkKey, networkParamValue } from "@/lib/networks";
-import { moviePresets, tvPresets, type Preset } from "@/lib/presets";
+import { animePresets, moviePresets, tvPresets, type Preset } from "@/lib/presets";
 import { filterStateToParams, presetToFilterState } from "@/lib/tmdb/filters";
 import { filterParsers, filterStateToValues } from "@/lib/tmdb/filter-params";
 import { MediaType } from "@/lib/tmdb/queries";
@@ -30,7 +30,7 @@ interface RailSource {
 
 const movies = { path: "/movies", presets: moviePresets };
 const shows = { path: "/tv", presets: tvPresets };
-const anime = { path: "/anime", presets: tvPresets };
+const anime = { path: "/anime", presets: animePresets };
 
 /**
  * The curated rows under the two Top 10s, in the order they are drawn.
@@ -46,7 +46,7 @@ const anime = { path: "/anime", presets: tvPresets };
 const RAIL_SOURCES: RailSource[] = [
   // The anime page's own first category: recent, well-rated series — which is what "Recommended"
   // names here. Its heading says the media type the other three state for themselves.
-  { category: "Recommended TV Shows", title: "Recommended Anime", mediaType: MediaType.tv, browse: anime, animeOnly: true },
+  { category: "Recommended Anime", mediaType: MediaType.tv, browse: anime, animeOnly: true },
   { category: "Top Rated Classics", mediaType: MediaType.movie, browse: movies },
   { category: "Thrilling Action Shows", mediaType: MediaType.tv, browse: shows },
   { category: "Animated Blockbusters", mediaType: MediaType.movie, browse: movies },
@@ -62,23 +62,71 @@ const RAIL_SOURCES: RailSource[] = [
  * props — and `server-only` above holds that line: this module drags the whole preset catalogue and
  * the filter serializers in with it, none of which the browser has any use for.
  */
+interface RailContext {
+  mediaType: MediaType;
+  path: string;
+  presets: Preset[];
+  animeOnly?: boolean;
+}
+
+/**
+ * One category as a row: the titles it draws, and the browse URL behind "See all".
+ *
+ * The row and that grid are built from the same FilterState, so they share a React Query key —
+ * following the link lands on a grid whose first page is already in the cache, showing the titles
+ * the row just showed.
+ */
+function buildRail(preset: Preset, { mediaType, path, presets, animeOnly }: RailContext, title?: string): HomeRail {
+  const filters = presetToFilterState(preset);
+  // A bare browse URL already means "the first category", so only the others need spelling out —
+  // and a bare URL now means the shelves rather than the grid, so the first category must be
+  // spelled out too or its "See all" would lead back to the page the row is already on.
+  const query = serializeFilters(filterStateToValues(filters));
+
+  return {
+    title: title ?? preset.name,
+    mediaType,
+    href: `${path}${query || (preset === presets[0] ? "?all=true" : "")}`,
+    variables: filterStateToParams(filters, mediaType, animeOnly),
+  };
+}
+
 export const HOME_DISCOVER_RAILS: HomeRail[] = RAIL_SOURCES.flatMap(({ category, mediaType, browse, title, animeOnly }) => {
   // A category renamed out of the catalogue loses its row rather than taking the home page down.
   const preset = browse.presets.find((candidate) => candidate.name === category);
   if (!preset) return [];
 
-  const filters = presetToFilterState(preset);
-  // A bare browse URL already means "the first category", so only the others need spelling out.
-  const query = preset === browse.presets[0] ? "" : serializeFilters(filterStateToValues(filters));
+  return [buildRail(preset, { mediaType, path: browse.path, presets: browse.presets, animeOnly }, title)];
+});
 
-  return [
-    {
-      title: title ?? preset.name,
-      mediaType,
-      href: `${browse.path}${query}`,
-      variables: filterStateToParams(filters, mediaType, animeOnly),
-    },
-  ];
+/**
+ * Every category of one section, in catalogue order — the shelves behind /movies, /tv and /anime.
+ *
+ * Where the home page picks four rows across all three sections, a section page runs its whole
+ * catalogue: the categories in lib/presets.ts were already the list that section offered, so this
+ * draws the same choices as rows to scroll rather than as a sidebar to fill in.
+ */
+export function sectionRails(context: RailContext): HomeRail[] {
+  return context.presets.map((preset) => buildRail(preset, context));
+}
+
+export const MOVIE_SECTION_RAILS: HomeRail[] = sectionRails({
+  mediaType: MediaType.movie,
+  path: "/movies",
+  presets: moviePresets,
+});
+
+export const TV_SECTION_RAILS: HomeRail[] = sectionRails({
+  mediaType: MediaType.tv,
+  path: "/tv",
+  presets: tvPresets,
+});
+
+export const ANIME_SECTION_RAILS: HomeRail[] = sectionRails({
+  mediaType: MediaType.tv,
+  path: "/anime",
+  presets: animePresets,
+  animeOnly: true,
 });
 
 export interface HomeNetworkTile {

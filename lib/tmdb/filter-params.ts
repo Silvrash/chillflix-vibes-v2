@@ -82,6 +82,41 @@ export const filterParsers = {
 export const loadFilters = createLoader(filterParsers);
 
 /**
+ * Whether a browse URL asks for anything in particular — a search, a category, a single filter.
+ *
+ * This is the switch between the two faces of /movies, /tv and /anime: a bare URL is the section's
+ * shelves (a hero and rows, the way the home page reads), and anything that narrows it is the
+ * filterable grid. Both live at the same address on purpose — "See all" on a row, and the search
+ * box, both land on the grid with the filters that got them there, and the tab in the navbar lands
+ * on the shelves.
+ *
+ * Read from the raw URL values, never from a resolved `FilterState`: resolving substitutes the
+ * section's default category for an empty URL, which makes a bare address indistinguishable from
+ * one that asked for that category by name — exactly the distinction this exists to draw.
+ *
+ * `all=true` is the marker BrowsePage writes when a visitor clears the filters by hand. It names no
+ * filter but it is still a request for the grid, and a visitor who has just emptied it should not
+ * be answered by bouncing them out to the shelves.
+ */
+export function hasBrowseQuery(searchParams: SearchParams): boolean {
+  const values = loadFilters(searchParams);
+  const showAll = searchParams.all === "true";
+
+  return Boolean(
+    showAll ||
+    values.q.trim() ||
+    values.genres.length ||
+    (values.sort && values.sort !== DEFAULT_SORT) ||
+    values.yearFrom !== null ||
+    values.yearTo !== null ||
+    values.minRating !== null ||
+    values.minVotes !== null ||
+    values.lang ||
+    Object.keys(values.extra ?? {}).length,
+  );
+}
+
+/**
  * Writes filter values back into a query string, spelled exactly as the app's own links spell them
  * — the home page's network tiles are minted with this same serializer (components/home/rails.ts),
  * so a canonical built here is character for character the URL the reader clicked.
