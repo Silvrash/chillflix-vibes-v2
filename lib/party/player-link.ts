@@ -44,6 +44,27 @@ export function isSeekableServer(id: string | null | undefined): boolean {
   return Boolean(id && SEEKABLE_SERVERS.has(id));
 }
 
+/**
+ * Providers that take a starting position in the embed URL, and so can be put
+ * somewhere — but only by loading the frame again.
+ *
+ * vidlink documents `startAt` (vidlink.pro, API documentation), and a live
+ * frame pointed at `?startAt=600` reported 600 as its first position and
+ * played on from there. It is a different kind of move from the one above: it
+ * costs a reload, several seconds of buffering and whatever the embed shows on
+ * the way in, so it belongs to a button someone presses, never to a loop.
+ *
+ * Their docs also warn it "cannot replace saved progress" — vidlink restores
+ * its own stored position for a title this viewer has played before. So the
+ * jump can silently not happen, which is why nothing here reports success
+ * until the player says where it ended up.
+ */
+const RELOAD_SEEK_SERVERS = new Set(["vidlink"]);
+
+export function isReloadSeekableServer(id: string | null | undefined): boolean {
+  return Boolean(id && RELOAD_SEEK_SERVERS.has(id));
+}
+
 /** Past this, a player that was reporting is treated as stopped rather than slow. */
 const SILENCE_MS = 4000;
 
@@ -78,6 +99,15 @@ export interface PlayerLink {
   isPlaying: () => boolean;
   /** Moves the player. Returns false when this provider cannot be steered. */
   seek: (to: number) => boolean;
+  /**
+   * Moves the player the expensive way, by loading the embed again at `to`.
+   * Returns false where the provider has no such parameter. Never called by
+   * the drift loop — a reload every few seconds is not synchronisation, it is
+   * a stutter with a progress bar.
+   */
+  jump: (to: number) => boolean;
+  /** Whether `jump` can do anything — a reload away, not a message away. */
+  canJump: boolean;
   /** Whether this provider answers seek at all — what the UI warns about. */
   canSteer: boolean;
   /**
@@ -99,7 +129,16 @@ export interface PlayerLink {
  * second and a party has no reason to re-render at that rate. The sync loop
  * reads it on its own schedule, and the panel polls once a second for display.
  */
-export function usePlayerLink(frame: HTMLIFrameElement | null, serverId: string | null): PlayerLink {
+export function usePlayerLink(
+  frame: HTMLIFrameElement | null,
+  serverId: string | null,
+  /**
+   * Reloads the embed at a given second. Owned by whoever builds the src —
+   * this hook has the frame but not the URL, and guessing one from the other
+   * would mean rebuilding a provider's query string from the outside.
+   */
+  reloadAt?: (seconds: number) => void,
+): PlayerLink {
   const position = useRef<number | null>(null);
   const lastReport = useRef(0);
   // Captured from the message itself rather than read off the element, so a
@@ -107,6 +146,7 @@ export function usePlayerLink(frame: HTMLIFrameElement | null, serverId: string 
   const replyTo = useRef<MessageEventSource | null>(null);
 
   const canSteer = isSeekableServer(serverId);
+  const canJump = Boolean(reloadAt) && isReloadSeekableServer(serverId);
 
   useEffect(() => {
     position.current = null;
@@ -147,6 +187,19 @@ export function usePlayerLink(frame: HTMLIFrameElement | null, serverId: string 
     [canSteer, frame],
   );
 
+  const jump = useCallback(
+    (to: number) => {
+      if (!canJump || !reloadAt || !Number.isFinite(to) || to < 0) return false;
+      reloadAt(to);
+      // Deliberately not assumed, unlike `seek` above: this one reloads, the
+      // position resets to nothing while the frame boots, and the provider may
+      // land somewhere else entirely if it has progress saved for this title.
+      // Whatever it reports when it comes back is the truth.
+      return true;
+    },
+    [canJump, reloadAt],
+  );
+
   return useMemo<PlayerLink>(
     () => ({
       getPosition: () => position.current,
@@ -154,7 +207,9 @@ export function usePlayerLink(frame: HTMLIFrameElement | null, serverId: string 
       hasReported: () => lastReport.current > 0,
       seek,
       canSteer,
+      jump,
+      canJump,
     }),
-    [seek, canSteer],
+    [seek, canSteer, jump, canJump],
   );
 }

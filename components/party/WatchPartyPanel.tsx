@@ -11,6 +11,8 @@ export interface WatchPartyPanelProps {
   isHost: boolean;
   /** Whether the current provider can be steered — decides whether sync is promised. */
   canSteer: boolean;
+  /** Whether it can at least be reloaded at the host's position, which the button does. */
+  canJump: boolean;
   /**
    * The name of the player in *this* title's lineup that can be kept in step,
    * or null when none of them can. Passed in rather than assumed: the anime
@@ -64,7 +66,7 @@ function formatDrift(drift: number): string {
   return `${formatClock(abs)} ${where}`;
 }
 
-export function WatchPartyPanel({ roomId, party, isHost, canSteer, syncableServer, onLeave }: WatchPartyPanelProps) {
+export function WatchPartyPanel({ roomId, party, isHost, canSteer, canJump, syncableServer, onLeave }: WatchPartyPanelProps) {
   const [copied, setCopied] = useState(false);
   const [draft, setDraft] = useState("");
   const [editingName, setEditingName] = useState(false);
@@ -137,7 +139,7 @@ export function WatchPartyPanel({ roomId, party, isHost, canSteer, syncableServe
           offered, enabled, and silently do nothing; the viewer's only clue was
           that nothing happened. There the honest control is the host's own
           timestamp, which is what they need to scrub to by hand. */}
-      {!isHost && canSteer && (
+      {!isHost && (canSteer || canJump) && (
         <button
           type="button"
           onClick={party.resync}
@@ -145,7 +147,7 @@ export function WatchPartyPanel({ roomId, party, isHost, canSteer, syncableServe
           className="flex items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/10 px-3 py-2 text-xs font-semibold transition-colors hover:bg-white/20 disabled:opacity-40"
         >
           <RefreshCw className="h-3.5 w-3.5" />
-          Sync me to the host
+          {canSteer ? "Sync me to the host" : "Reload me at the host's time"}
         </button>
       )}
 
@@ -164,7 +166,9 @@ export function WatchPartyPanel({ roomId, party, isHost, canSteer, syncableServe
             <span className="text-xs font-semibold tabular-nums">{formatClock(party.hostPosition)}</span>
           </div>
           <p className="mt-1 text-[11px] leading-snug text-muted">
-            {syncableServer ? (
+            {canJump ? (
+              "The button above reloads the player here. It can't be nudged while running, so it won't hold the line on its own."
+            ) : syncableServer ? (
               <>
                 Scrub to match, or switch to <strong className="font-semibold text-white/80">{syncableServer}</strong> to be
                 kept in step automatically.

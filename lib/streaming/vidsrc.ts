@@ -25,6 +25,17 @@ export interface StreamOptions {
    * provider ever separates the two.
    */
   autoplay?: boolean;
+  /**
+   * Where to start, in seconds. vidlink's documented `startAt`, and the only
+   * seek any film or series provider offers: it is read when the embed loads,
+   * so moving an already-running player with it means reloading the frame.
+   *
+   * Their docs add that it "cannot replace saved progress" — vidlink restores
+   * its own stored position for a title this viewer has played before, and
+   * that wins. So this is a request, not a guarantee, and nothing should
+   * assume the player ended up where it was asked to go.
+   */
+  startAt?: number;
 }
 
 export interface StreamServer {
@@ -76,21 +87,26 @@ export function serverIndexById(servers: StreamServer[], id: string | null | und
 // autostart playback when requested. "Play next" is handled by WatchView via the
 // player's `ended` event rather than vidlink's in-iframe button, so our episode
 // state stays in sync with what is playing.
-function vidlinkOpts(_autoplay?: boolean) {
+function vidlinkOpts(opts?: StreamOptions) {
   const searchParams = new URLSearchParams(
     "primaryColor=2563eb&secondaryColor=a2a2a2&iconColor=eefdec&icons=vid&player=jw&title=true&poster=true&nextbutton=true",
   );
   // autoplay makes it start on mute
-  // if (autoplay) searchParams.append("autoplay", "true");
+  // if (opts?.autoplay) searchParams.append("autoplay", "true");
+  // Whole seconds: the parameter is read off the URL, and a fractional one
+  // would change the embed address on every render, reloading the frame.
+  if (typeof opts?.startAt === "number" && opts.startAt > 0) {
+    searchParams.append("startAt", String(Math.round(opts.startAt)));
+  }
   return searchParams.toString();
 }
 
 export const vidLink: StreamServer = {
   id: "vidlink",
   name: "Main Player",
-  getMovieLink: (tmdbId, opts) => `https://vidlink.pro/movie/${tmdbId}?${vidlinkOpts(opts?.autoplay)}`,
+  getMovieLink: (tmdbId, opts) => `https://vidlink.pro/movie/${tmdbId}?${vidlinkOpts(opts)}`,
   getEpisodeLink: (tmdbId, season, episode, opts) =>
-    `https://vidlink.pro/tv/${tmdbId}/${season}/${episode}?${vidlinkOpts(opts?.autoplay)}`,
+    `https://vidlink.pro/tv/${tmdbId}/${season}/${episode}?${vidlinkOpts(opts)}`,
 };
 
 export const vidSrcMe: StreamServer = {

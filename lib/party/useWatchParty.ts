@@ -114,6 +114,8 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
   // The host's last word, stamped with *our* arrival time — see the note above.
   const hostAt = useRef<{ position: number | null; paused: boolean; receivedAt: number } | null>(null);
   const lastSeekAt = useRef(0);
+  /** Who the host has already greeted, so only genuine arrivals get an answer. */
+  const knownMembers = useRef<Set<string>>(new Set());
 
   // Read inside intervals and channel callbacks that must not be torn down and
   // rebuilt every time the episode or the player changes.
@@ -215,20 +217,29 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
 
   /* ---- the host: broadcast, and keep the room listed --------------------- */
 
+  /**
+   * Sent even when there is no position to send.
+   *
+   * It used to bail on a null, which looked thrifty and meant a host whose
+   * provider reports nothing said nothing at all — leaving every guest unable
+   * to tell that host from one who had simply not arrived yet, and leaving the
+   * "host has no clock" warning unreachable, because it is a null position
+   * that triggers it and no message ever carried one.
+   */
+  const sendHostState = useCallback(() => {
+    const state: HostState = {
+      position: playerRef.current.getPosition(),
+      paused: !playerRef.current.isPlaying(),
+      sentAt: Date.now(),
+      media: mediaRef.current,
+    };
+    void channelRef.current?.send({ type: "broadcast", event: "host", payload: state });
+  }, []);
+
   useEffect(() => {
     if (!ready || !isHost) return;
 
-    const send = () => {
-      const position = playerRef.current.getPosition();
-      if (position === null) return;
-      const state: HostState = {
-        position,
-        paused: !playerRef.current.isPlaying(),
-        sentAt: Date.now(),
-        media: mediaRef.current,
-      };
-      void channelRef.current?.send({ type: "broadcast", event: "host", payload: state });
-    };
+    const send = sendHostState;
 
     // A heartbeat rather than a stream. At two seconds this would be ~700
     // messages an episode per room; at fifteen it is fifty, and a guest's own
@@ -238,19 +249,32 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
     send();
     const beat = window.setInterval(send, HOST_HEARTBEAT_MS);
     return () => window.clearInterval(beat);
-  }, [ready, isHost]);
+  }, [ready, isHost, sendHostState]);
 
   // A move to another episode is news, so it goes out at once instead of
   // waiting up to fifteen seconds for the next beat.
   useEffect(() => {
     if (!ready || !isHost) return;
-    const position = playerRef.current.getPosition();
-    void channelRef.current?.send({
-      type: "broadcast",
-      event: "host",
-      payload: { position, paused: !playerRef.current.isPlaying(), sentAt: Date.now(), media } satisfies HostState,
-    });
-  }, [ready, isHost, media]);
+    sendHostState();
+  }, [ready, isHost, media, sendHostState]);
+
+  /**
+   * Somebody new is here, so say where we are.
+   *
+   * Without this a guest learns nothing until the host's next heartbeat — up
+   * to fifteen seconds of a panel with no position in it, which reads as the
+   * room being broken at the exact moment someone is deciding whether it
+   * works. Only on arrivals: presence also fires when a member's own state
+   * changes, and answering all of those would turn the heartbeat back into a
+   * stream.
+   */
+  useEffect(() => {
+    if (!ready || !isHost) return;
+    const known = knownMembers.current;
+    const arrived = members.some((member) => member.id !== myId && !known.has(member.id));
+    knownMembers.current = new Set(members.map((member) => member.id));
+    if (arrived) sendHostState();
+  }, [ready, isHost, members, myId, sendHostState]);
 
   useEffect(() => {
     if (!isHost || !roomId) return;
@@ -314,13 +338,19 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
 
   /* ---- what the panel renders -------------------------------------------- */
 
+  /**
+   * Asked for by a person, so it may cost a reload — which is the only way to
+   * move vidlink, and therefore the only way a film or series room has of
+   * catching anyone up. The automatic loop above deliberately does not come
+   * here: it only ever uses the cheap move.
+   */
   const resync = useCallback(() => {
     const expected = expectedPosition();
     if (expected === null) return;
-    if (playerRef.current.seek(expected)) {
-      lastSeekAt.current = Date.now();
-      setCatchingUp(true);
-    }
+    const moved = playerRef.current.seek(expected) || playerRef.current.jump(expected);
+    if (!moved) return;
+    lastSeekAt.current = Date.now();
+    setCatchingUp(true);
   }, [expectedPosition]);
 
   const say = useCallback(
@@ -343,6 +373,8 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
     // could be steered is no better off than one that cannot when there is
     // nothing to steer it towards.
     if (!hostClock) return "host-silent";
+    // A player that can only be moved by reloading is not kept in step by
+    // itself, so it says so — the difference is that here the button works.
     if (!player.canSteer) return "unsteerable";
     if (catchingUp) return "catching-up";
     return "synced";

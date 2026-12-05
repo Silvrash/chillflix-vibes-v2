@@ -687,7 +687,11 @@ export function WatchView({ id, type }: WatchViewProps) {
   // lives in lib/party/player-link.ts — chiefly that playback cannot be started
   // for anyone, which is why the panel asks each viewer to press play.
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
-  const playerLink = usePlayerLink(frame, server.id);
+  // Rounded here as well as in the URL builder: two requests a second apart
+  // that round to the same second must not produce a different address, or the
+  // frame reloads for nothing.
+  const reloadAt = useCallback((seconds: number) => setStartAt(Math.max(1, Math.round(seconds))), []);
+  const playerLink = usePlayerLink(frame, server.id, reloadAt);
   // Hold the iframe until the AniList lookup settles, so anime doesn't briefly
   // load a fallback before switching to vidnest.
   const awaitingAnimeId = isAnime && animeId.isLoading;
@@ -707,14 +711,24 @@ export function WatchView({ id, type }: WatchViewProps) {
   // corners jumped as the frame arrived) and that no D-pad could land on, which
   // handed spatial navigation's opening focus to the source picker on whichever
   // cold load the AniList lookup was still in flight at.
+  /**
+   * Where the embed should open, for the providers that read a start position
+   * off their URL. Putting it in the src is the whole mechanism: changing it
+   * changes the address, which reloads the frame at that second. Cleared
+   * whenever the thing being played changes, so last night's catch-up does not
+   * follow a viewer into the next episode.
+   */
+  const [startAt, setStartAt] = useState<number | null>(null);
+  useEffect(() => setStartAt(null), [server.id, id, season, episode]);
+
   const src = useMemo(
     () =>
       awaitingAnimeId || awaitingStoredPosition
         ? null
         : isTv
-          ? server.getEpisodeLink(id, season, episode, { autoplay: true })
-          : server.getMovieLink(id, { autoplay: true }),
-    [awaitingAnimeId, awaitingStoredPosition, isTv, server, id, season, episode],
+          ? server.getEpisodeLink(id, season, episode, { autoplay: true, startAt: startAt ?? undefined })
+          : server.getMovieLink(id, { autoplay: true, startAt: startAt ?? undefined }),
+    [awaitingAnimeId, awaitingStoredPosition, isTv, server, id, season, episode, startAt],
   );
 
   const recs = (((isTv ? tvRecs.data : movieRecs.data)?.pages ?? []) as { results: (Movie | TVShow)[] }[]).flatMap(
@@ -775,6 +789,7 @@ export function WatchView({ id, type }: WatchViewProps) {
       party={party}
       isHost={isHost}
       canSteer={playerLink.canSteer}
+      canJump={playerLink.canJump}
       syncableServer={syncableServer}
       onLeave={() => void setPartyId(null)}
     />
