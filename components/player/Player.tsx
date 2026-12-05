@@ -21,6 +21,15 @@ interface PlayerProps {
    * it leaves that one describing an episode ago.
    */
   onBeforeEngage?: () => void | Promise<void>;
+  /**
+   * The frame element as it comes and goes, for the one caller that needs to
+   * talk to the provider rather than just show it: a watch party reads the
+   * player's position from it and seeks it back into step (see
+   * lib/party/player-link.ts). Handed out rather than reached for with a DOM
+   * query, because the element is keyed on the source and so is replaced
+   * whenever the viewer switches player.
+   */
+  onFrameChange?: (frame: HTMLIFrameElement | null) => void;
 }
 
 /**
@@ -62,7 +71,7 @@ interface PlayerProps {
  * None of this applies outside TV mode: with a pointer, a click already decides
  * what has focus and a click elsewhere takes it away again.
  */
-export function Player({ src, title, onBeforeEngage }: PlayerProps) {
+export function Player({ src, title, onBeforeEngage, onFrameChange }: PlayerProps) {
   // The frame is held in state rather than a ref because it comes and goes
   // under a box that stays: a new source is a new element (it is keyed on the
   // source), and the first source arrives into a box that has been standing
@@ -70,6 +79,18 @@ export function Player({ src, title, onBeforeEngage }: PlayerProps) {
   // ref would leave the new one unsealed, which is the whole of what this
   // component exists to prevent.
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
+
+  // Mirrored out to whoever asked, from an effect rather than from the ref
+  // callback: a parent that re-renders on this would otherwise be setting state
+  // during this component's render.
+  const notifyFrame = useRef(onFrameChange);
+  useEffect(() => {
+    notifyFrame.current = onFrameChange;
+  });
+  useEffect(() => {
+    notifyFrame.current?.(frame);
+    return () => notifyFrame.current?.(null);
+  }, [frame]);
   const boxRef = useRef<HTMLDivElement>(null);
   const [tvMode, setTvMode] = useState(false);
   const [engaged, setEngaged] = useState(false);

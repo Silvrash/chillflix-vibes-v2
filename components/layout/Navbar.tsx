@@ -2,8 +2,9 @@
 
 import { AccountMenu } from "@/components/account";
 import { SearchTrigger } from "@/components/search";
+import { isPartyConfigured } from "@/lib/party/client";
 import { cn } from "@/lib/utils";
-import { Clapperboard, Download, Film, Home, Sparkles, Tv } from "lucide-react";
+import { Clapperboard, Download, Film, Home, Sparkles, Tv, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -12,6 +13,10 @@ const LINKS = [
   { href: "/movies", label: "Movies", icon: Film },
   { href: "/tv", label: "TV Shows", icon: Tv },
   { href: "/anime", label: "Anime", icon: Sparkles },
+  // Only a destination when there is a Supabase project behind it. An entry
+  // that led to a page explaining it is switched off would be a tab that never
+  // does anything on most clones of this repo — see lib/party/client.ts.
+  ...(isPartyConfigured() ? [{ href: "/together", label: "Together", icon: Users }] : []),
   { href: "/install", label: "Install", icon: Download },
 ];
 

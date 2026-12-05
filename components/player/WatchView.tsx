@@ -45,7 +45,13 @@ import {
   Star,
 } from "lucide-react";
 import Link from "next/link";
-import { createParser, useQueryStates } from "nuqs";
+import { createParser, parseAsString, useQueryState, useQueryStates } from "nuqs";
+import { StartWatchParty } from "@/components/party/StartWatchParty";
+import { WatchPartyPanel } from "@/components/party/WatchPartyPanel";
+import { isHosting } from "@/lib/party/hosting";
+import { usePlayerLink } from "@/lib/party/player-link";
+import type { PartyMedia } from "@/lib/party/types";
+import { useWatchParty } from "@/lib/party/useWatchParty";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Player } from "./Player";
 
@@ -218,6 +224,13 @@ export function WatchView({ id, type }: WatchViewProps) {
   // the position is a value only the browser needs — a server round trip per
   // episode would re-run this dynamic page mid-playback.
   const [urlPosition, setUrlPosition] = useQueryStates(positionParsers, { history: "replace", shallow: true });
+
+  // Which room this tab is in, if any. In the URL and not in state because the
+  // URL *is* the invitation: the link a host copies is the page they are on,
+  // and a guest who opens it has to land in the room without anything else
+  // happening. Same `replace`/`shallow` as the position above — joining is not
+  // a history entry, and the server has nothing to say about it.
+  const [partyId, setPartyId] = useQueryState("party", parseAsString.withOptions({ history: "replace", shallow: true }));
 
   // Whether the URL is naming the position at all — asked here because it is
   // half of *which reading* of storage this is, and only afterwards used to
@@ -668,6 +681,13 @@ export function WatchView({ id, type }: WatchViewProps) {
   // plays. Same rule as `/embed` and the TV app, so a preference resolves to the
   // same provider whichever of the three the viewer opened the title in.
   const server = servers[serverIndexById(servers, chosenServer ?? rememberedServer)];
+
+  // The provider's frame, handed up by <Player>, and the two things a party can
+  // do with it: read where it is, and move it. Everything a party cannot do
+  // lives in lib/party/player-link.ts — chiefly that playback cannot be started
+  // for anyone, which is why the panel asks each viewer to press play.
+  const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
+  const playerLink = usePlayerLink(frame, server.id);
   // Hold the iframe until the AniList lookup settles, so anime doesn't briefly
   // load a fallback before switching to vidnest.
   const awaitingAnimeId = isAnime && animeId.isLoading;
@@ -701,6 +721,54 @@ export function WatchView({ id, type }: WatchViewProps) {
     (page) => page.results,
   );
 
+  /* ---- watch party ------------------------------------------------------- */
+
+  // Read after mount, never during render: hosting is recorded in localStorage
+  // (lib/party/hosting.ts), which the server cannot see, and deciding this
+  // while rendering would make the server's HTML disagree with the browser's.
+  const [isHost, setIsHost] = useState(false);
+  useEffect(() => {
+    setIsHost(partyId ? isHosting(partyId) : false);
+  }, [partyId]);
+
+  const partyMedia = useMemo<PartyMedia>(
+    () => ({
+      mediaType: type,
+      tmdbId: id,
+      season: isTv ? season : null,
+      episode: isTv ? episode : null,
+      title: title ?? "",
+      posterPath: (isTv ? tv.data?.poster_path : movie.data?.poster_path) ?? null,
+    }),
+    [type, id, isTv, season, episode, title, tv.data?.poster_path, movie.data?.poster_path],
+  );
+
+  // A guest follows the host from episode to episode. `moveTo` is the same
+  // write path the episode list and prev/next use, so following leaves the page
+  // in exactly the state picking that episode by hand would have.
+  const followHost = useCallback(
+    (next: PartyMedia) => {
+      if (!isTv || next.season == null || next.episode == null) return;
+      if (next.season === season && next.episode === episode) return;
+      moveTo(next.season, next.episode);
+    },
+    [isTv, season, episode, moveTo],
+  );
+
+  const party = useWatchParty({ roomId: partyId, isHost, media: partyMedia, player: playerLink, onFollow: followHost });
+
+  const partySlot = partyId ? (
+    <WatchPartyPanel
+      roomId={partyId}
+      party={party}
+      isHost={isHost}
+      canSteer={playerLink.canSteer}
+      onLeave={() => void setPartyId(null)}
+    />
+  ) : (
+    <StartWatchParty media={partyMedia} onStarted={(roomId) => void setPartyId(roomId)} />
+  );
+
   return (
     // The navbar floats over the page, so the player has to start below it rather than under it.
     <div className="mx-auto max-w-[1700px] px-4 pb-6 pt-24 sm:px-6 sm:pt-28 lg:px-10">
@@ -711,7 +779,7 @@ export function WatchView({ id, type }: WatchViewProps) {
           {/* On lg, the player + info sticks so the episode list scrolls with the
               page — a single page scrollbar instead of a nested second one. */}
           <div className={cn(isTv && "lg:sticky lg:top-20 lg:self-start")}>
-            <Player src={src} title={title} onBeforeEngage={releasePosition} />
+            <Player src={src} title={title} onBeforeEngage={releasePosition} onFrameChange={setFrame} />
 
             {/* Both control groups are the same glass track so they read as one
                 row of transport controls; on a phone they stack full-width. */}
@@ -740,6 +808,10 @@ export function WatchView({ id, type }: WatchViewProps) {
               )}
             </div>
 
+            {/* A film has no sidebar, so the party lives under the controls. On a
+                series it goes at the top of the episode list instead — see below. */}
+            {!isTv && <div className="mt-4">{partySlot}</div>}
+
             {/* The title is the way back to the detail page, so it says so with an
                 arrow rather than by turning a colour on hover. */}
             <Link href={`/media/${type}/${id}`} title="View details" className="group mt-6 inline-flex items-center gap-2">
@@ -767,6 +839,10 @@ export function WatchView({ id, type }: WatchViewProps) {
         {/* Episodes sidebar (TV only) */}
         {isTv && (
           <aside className="min-w-0">
+            {/* Above the episode list rather than below it: in a party this is
+                the thing being talked over, and the list can be a season long. */}
+            <div className="mb-6">{partySlot}</div>
+
             <div className="mb-4 flex items-center justify-between gap-3">
               <h2 className="text-xl font-bold sm:text-2xl">Episodes</h2>
               {seasons.length > 1 ? (
