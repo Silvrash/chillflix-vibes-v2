@@ -757,7 +757,14 @@ export function WatchView({ id, type }: WatchViewProps) {
 
   const party = useWatchParty({ roomId: partyId, isHost, media: partyMedia, player: playerLink, onFollow: followHost });
 
-  const partySlot = partyId ? (
+  /**
+   * Two halves of one feature that want different homes. The button is a control
+   * over what is playing, so it sits under the player with the rest of them. The
+   * panel it opens is a companion column — who is here, and the chat — which on a
+   * show belongs beside the episode list; a movie has no sidebar, so there it
+   * stays below the player instead.
+   */
+  const partyPanel = partyId ? (
     <WatchPartyPanel
       roomId={partyId}
       party={party}
@@ -765,7 +772,9 @@ export function WatchView({ id, type }: WatchViewProps) {
       canSteer={playerLink.canSteer}
       onLeave={() => void setPartyId(null)}
     />
-  ) : (
+  ) : null;
+
+  const startPartyButton = partyId ? null : (
     <StartWatchParty media={partyMedia} onStarted={(roomId) => void setPartyId(roomId)} />
   );
 
@@ -808,9 +817,8 @@ export function WatchView({ id, type }: WatchViewProps) {
               )}
             </div>
 
-            {/* A film has no sidebar, so the party lives under the controls. On a
-                series it goes at the top of the episode list instead — see below. */}
-            {!isTv && <div className="mt-4">{partySlot}</div>}
+            {startPartyButton && <div className="mt-4">{startPartyButton}</div>}
+            {!isTv && partyPanel && <div className="mt-4">{partyPanel}</div>}
 
             {/* The title is the way back to the detail page, so it says so with an
                 arrow rather than by turning a colour on hover. */}
@@ -839,10 +847,7 @@ export function WatchView({ id, type }: WatchViewProps) {
         {/* Episodes sidebar (TV only) */}
         {isTv && (
           <aside className="min-w-0">
-            {/* Above the episode list rather than below it: in a party this is
-                the thing being talked over, and the list can be a season long. */}
-            <div className="mb-6">{partySlot}</div>
-
+            {partyPanel && <div className="mb-6">{partyPanel}</div>}
             <div className="mb-4 flex items-center justify-between gap-3">
               <h2 className="text-xl font-bold sm:text-2xl">Episodes</h2>
               {seasons.length > 1 ? (
