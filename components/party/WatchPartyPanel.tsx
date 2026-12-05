@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy, Link2, LogOut, RefreshCw, Send, Users } from "lucide-react";
+import { Check, Clock, Copy, Link2, LogOut, RefreshCw, Send, Users } from "lucide-react";
 import type { SyncState, WatchParty } from "@/lib/party/useWatchParty";
 import { cn } from "@/lib/utils";
 
@@ -40,6 +40,16 @@ const STATE_COPY: Record<SyncState, { label: string; tone: "good" | "wait" | "wa
   "host-silent": { label: "Host's player isn't sharing a position", tone: "warn" },
   host: { label: "You're hosting", tone: "good" },
 };
+
+/** Seconds to the clock a player's own scrubber shows, so the two can be compared. */
+function formatClock(seconds: number): string {
+  const whole = Math.max(0, Math.round(seconds));
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const sec = whole % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+}
 
 function formatDrift(drift: number): string {
   const rounded = Math.abs(drift) < 1 ? Math.abs(drift).toFixed(1) : Math.round(Math.abs(drift));
@@ -114,11 +124,12 @@ export function WatchPartyPanel({ roomId, party, isHost, canSteer, syncableServe
         {party.drift !== null && Math.abs(party.drift) >= 1 && <span className="tabular-nums">{formatDrift(party.drift)}</span>}
       </div>
 
-      {/* Offered whenever there is a host position to jump to. With a steerable
-          player this is a shortcut for something the sync loop would do anyway;
-          with one that ignores seek it is the only control that exists, and
-          pressing it is how the viewer finds out which kind they have. */}
-      {!isHost && (
+      {/* A shortcut for what the sync loop does anyway — but only where the
+          loop can do it. On a player that ignores seek this button used to be
+          offered, enabled, and silently do nothing; the viewer's only clue was
+          that nothing happened. There the honest control is the host's own
+          timestamp, which is what they need to scrub to by hand. */}
+      {!isHost && canSteer && (
         <button
           type="button"
           onClick={party.resync}
@@ -128,6 +139,16 @@ export function WatchPartyPanel({ roomId, party, isHost, canSteer, syncableServe
           <RefreshCw className="h-3.5 w-3.5" />
           Sync me to the host
         </button>
+      )}
+
+      {!isHost && !canSteer && party.hostPosition !== null && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/10 px-3 py-2">
+          <span className="flex items-center gap-2 text-xs font-semibold">
+            <Clock className="h-3.5 w-3.5" />
+            Host is at
+          </span>
+          <span className="text-xs font-semibold tabular-nums">{formatClock(party.hostPosition)}</span>
+        </div>
       )}
 
       {/* The host's own problem, and the only one they can fix: nobody can

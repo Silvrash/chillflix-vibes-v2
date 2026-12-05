@@ -48,6 +48,13 @@ export interface WatchParty {
   /** How far behind (negative) or ahead (positive) of the host this viewer is. */
   drift: number | null;
   /**
+   * Where the host is now, in seconds — the host's last word plus the time
+   * since it landed. Null until they report one. Exposed because on a player
+   * that ignores seek this number *is* the feature: it is what a viewer scrubs
+   * to by hand.
+   */
+  hostPosition: number | null;
+  /**
    * Whether this viewer's own player has ever said where it is. False on a
    * provider that posts nothing — which, for a host, means the room has no
    * clock and the panel has to say so.
@@ -87,14 +94,18 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
   const [members, setMembers] = useState<PartyMember[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [drift, setDrift] = useState<number | null>(null);
+  const [hostPosition, setHostPosition] = useState<number | null>(null);
   const [catchingUp, setCatchingUp] = useState(false);
   // Whether this viewer's own player is running. Kept as state, not read from
   // the player on demand, because what the panel shows has to change when it
   // changes — and the player reports through a ref that no render watches.
   const [playing, setPlaying] = useState(false);
-  // Separate from `playing`, which lapses after a few seconds of silence: this
-  // one latches, because "has never said anything" and "is paused" are
-  // different problems with different things to tell the viewer.
+  // Separate from `playing`, which lapses after a few seconds of silence:
+  // "has never said anything" and "is paused" are different problems with
+  // different things to tell the viewer. Mirrored from the player rather than
+  // latched here, so that switching source mid-room asks the question again —
+  // the latch that matters already lives in the link, and it is reset there
+  // when the frame changes.
   const [reporting, setReporting] = useState(false);
   // Guest-side: whether the host's broadcasts carry a position at all.
   const [hostClock, setHostClock] = useState(true);
@@ -185,7 +196,7 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
     if (!ready) return;
     let wasPlaying: boolean | null = null;
     const tick = () => {
-      if (playerRef.current.hasReported()) setReporting(true);
+      setReporting(playerRef.current.hasReported());
       const next = playerRef.current.isPlaying();
       if (next === wasPlaying) return;
       wasPlaying = next;
@@ -271,6 +282,10 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
       // can follow. Told apart from one who has not spoken yet, which is just
       // the first few seconds of every room.
       setHostClock(hostAt.current === null || hostAt.current.position !== null);
+      // Set before the bail-outs below: where the host is does not depend on
+      // whether this viewer has pressed play, and it is the one thing worth
+      // showing someone who has not.
+      setHostPosition(expected);
       const mine = playerRef.current.getPosition();
       if (expected === null || mine === null || !playerRef.current.isPlaying()) {
         setDrift(null);
@@ -333,5 +348,5 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
     return "synced";
   }, [ready, isHost, playing, hostClock, player.canSteer, catchingUp]);
 
-  return { ready, state, members, messages, drift, reporting, me: { id: myId, name }, rename, say, resync };
+  return { ready, state, members, messages, drift, hostPosition, reporting, me: { id: myId, name }, rename, say, resync };
 }
