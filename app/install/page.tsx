@@ -41,8 +41,8 @@ export default function InstallPage() {
     <div className="mx-auto max-w-6xl px-4 pb-16 pt-24 sm:px-6 sm:pt-28 lg:px-10">
       <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">Install ChillFlixVibes</h1>
       <p className="mt-3 max-w-2xl text-muted">
-        Native apps for the television, the Mac and Windows, and the web app itself on a phone. Nothing here comes from a
-        store, so each one has a note about what its platform will ask you first.
+        Native apps for the television, the Mac and Windows, and the web app itself on a phone. Nothing here comes from a store,
+        so each one has a note about what its platform will ask you first.
       </p>
 
       <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -166,8 +166,8 @@ function WindowsSteps() {
           anyway button exists, but only after More info is clicked, which
           nothing on that screen suggests. */}
       <p className="mt-2 max-w-2xl text-muted">
-        The installer isn&apos;t signed, so the first time Windows shows &ldquo;Windows protected your PC&rdquo; with nothing
-        but a Don&apos;t run button. Click <strong className="text-white">More info</strong>, and a{" "}
+        The installer isn&apos;t signed, so the first time Windows shows &ldquo;Windows protected your PC&rdquo; with nothing but
+        a Don&apos;t run button. Click <strong className="text-white">More info</strong>, and a{" "}
         <strong className="text-white">Run anyway</strong> button appears underneath. It only asks once.
       </p>
       <p className="mt-4 text-sm text-muted">
