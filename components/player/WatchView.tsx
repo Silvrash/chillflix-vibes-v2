@@ -49,7 +49,7 @@ import { createParser, parseAsString, useQueryState, useQueryStates } from "nuqs
 import { StartWatchParty } from "@/components/party/StartWatchParty";
 import { WatchPartyPanel } from "@/components/party/WatchPartyPanel";
 import { isHosting } from "@/lib/party/hosting";
-import { isSeekableServer, usePlayerLink } from "@/lib/party/player-link";
+import { isReloadSeekableServer, isSeekableServer, usePlayerLink } from "@/lib/party/player-link";
 import type { PartyMedia } from "@/lib/party/types";
 import { useWatchParty } from "@/lib/party/useWatchParty";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
@@ -687,10 +687,32 @@ export function WatchView({ id, type }: WatchViewProps) {
   // lives in lib/party/player-link.ts — chiefly that playback cannot be started
   // for anyone, which is why the panel asks each viewer to press play.
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
+
+  /**
+   * Where the embed should open, for the providers that read a start position
+   * off their URL (vidlink's `startAt`). Putting it in the src is the whole
+   * mechanism: change the address and the frame loads again at that second.
+   *
+   * Stamped with what it was asked for rather than cleared by an effect. A
+   * reset effect would have had to run *after* the source change that a
+   * "switch and catch up" sets both of at once, wiping the position on the way
+   * past; keyed this way the value simply stops applying the moment the thing
+   * being played is no longer the thing it was asked for.
+   */
+  const [pendingStart, setPendingStart] = useState<{ key: string; at: number } | null>(null);
+  const startKey = useCallback(
+    (serverId: string) => `${serverId}:${id}:${isTv ? `${season}:${episode}` : "movie"}`,
+    [id, isTv, season, episode],
+  );
+
   // Rounded here as well as in the URL builder: two requests a second apart
   // that round to the same second must not produce a different address, or the
   // frame reloads for nothing.
-  const reloadAt = useCallback((seconds: number) => setStartAt(Math.max(1, Math.round(seconds))), []);
+  const reloadAt = useCallback(
+    (seconds: number) => setPendingStart({ key: startKey(server.id), at: Math.max(1, Math.round(seconds)) }),
+    [startKey, server.id],
+  );
+  const startAt = pendingStart?.key === startKey(server.id) ? pendingStart.at : undefined;
   const playerLink = usePlayerLink(frame, server.id, reloadAt);
   // Hold the iframe until the AniList lookup settles, so anime doesn't briefly
   // load a fallback before switching to vidnest.
@@ -711,23 +733,13 @@ export function WatchView({ id, type }: WatchViewProps) {
   // corners jumped as the frame arrived) and that no D-pad could land on, which
   // handed spatial navigation's opening focus to the source picker on whichever
   // cold load the AniList lookup was still in flight at.
-  /**
-   * Where the embed should open, for the providers that read a start position
-   * off their URL. Putting it in the src is the whole mechanism: changing it
-   * changes the address, which reloads the frame at that second. Cleared
-   * whenever the thing being played changes, so last night's catch-up does not
-   * follow a viewer into the next episode.
-   */
-  const [startAt, setStartAt] = useState<number | null>(null);
-  useEffect(() => setStartAt(null), [server.id, id, season, episode]);
-
   const src = useMemo(
     () =>
       awaitingAnimeId || awaitingStoredPosition
         ? null
         : isTv
-          ? server.getEpisodeLink(id, season, episode, { autoplay: true, startAt: startAt ?? undefined })
-          : server.getMovieLink(id, { autoplay: true, startAt: startAt ?? undefined }),
+          ? server.getEpisodeLink(id, season, episode, { autoplay: true, startAt })
+          : server.getMovieLink(id, { autoplay: true, startAt }),
     [awaitingAnimeId, awaitingStoredPosition, isTv, server, id, season, episode, startAt],
   );
 
@@ -772,7 +784,27 @@ export function WatchView({ id, type }: WatchViewProps) {
   // Which source in this title's lineup, if any, the room could actually keep
   // in step — the anime lineup leads with one that answers seek, the film and
   // series lineups with one that does not.
-  const syncableServer = useMemo(() => servers.find((srv) => isSeekableServer(srv.id))?.name ?? null, [servers]);
+  const syncableTarget = useMemo(
+    () => servers.find((srv) => isSeekableServer(srv.id) || isReloadSeekableServer(srv.id)) ?? null,
+    [servers],
+  );
+  const syncableServer = syncableTarget?.name ?? null;
+
+  /**
+   * Leave a source that cannot be moved at all, for one that can, landing at
+   * the host's second in the same step — the switch reloads the frame anyway,
+   * so the position rides along on the load it was already going to cost.
+   */
+  const switchToSyncable = useCallback(
+    (at: number | null) => {
+      if (!syncableTarget) return;
+      if (at !== null && isReloadSeekableServer(syncableTarget.id)) {
+        setPendingStart({ key: startKey(syncableTarget.id), at: Math.max(1, Math.round(at)) });
+      }
+      selectServer(syncableTarget.id);
+    },
+    [syncableTarget, selectServer, startKey],
+  );
 
   const party = useWatchParty({ roomId: partyId, isHost, media: partyMedia, player: playerLink, onFollow: followHost });
 
@@ -791,6 +823,7 @@ export function WatchView({ id, type }: WatchViewProps) {
       canSteer={playerLink.canSteer}
       canJump={playerLink.canJump}
       syncableServer={syncableServer}
+      onSwitchToSyncable={switchToSyncable}
       onLeave={() => void setPartyId(null)}
     />
   ) : null;

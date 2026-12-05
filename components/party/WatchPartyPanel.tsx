@@ -21,6 +21,8 @@ export interface WatchPartyPanelProps {
    * misleading the other half.
    */
   syncableServer: string | null;
+  /** Move to `syncableServer`, landing at this second if it can be asked to. */
+  onSwitchToSyncable: (at: number | null) => void;
   onLeave: () => void;
 }
 
@@ -66,7 +68,19 @@ function formatDrift(drift: number): string {
   return `${formatClock(abs)} ${where}`;
 }
 
-export function WatchPartyPanel({ roomId, party, isHost, canSteer, canJump, syncableServer, onLeave }: WatchPartyPanelProps) {
+export function WatchPartyPanel({
+  roomId,
+  party,
+  isHost,
+  canSteer,
+  canJump,
+  syncableServer,
+  onSwitchToSyncable,
+  onLeave,
+}: WatchPartyPanelProps) {
+  // Neither kind of move: not a message, not a reload. All this viewer can do
+  // on this source is scrub by eye — or leave it, which is the offer below.
+  const stuck = !canSteer && !canJump;
   const [copied, setCopied] = useState(false);
   const [draft, setDraft] = useState("");
   const [editingName, setEditingName] = useState(false);
@@ -139,6 +153,20 @@ export function WatchPartyPanel({ roomId, party, isHost, canSteer, canJump, sync
           offered, enabled, and silently do nothing; the viewer's only clue was
           that nothing happened. There the honest control is the host's own
           timestamp, which is what they need to scrub to by hand. */}
+      {/* The way out of a dead end, in one press. Offered to the host too:
+          a host on a source nobody can follow is the reason a room sits at
+          nothing, and "switch player" is as much their fix as a guest's. */}
+      {stuck && syncableServer && (
+        <button
+          type="button"
+          onClick={() => onSwitchToSyncable(isHost ? null : party.hostPosition)}
+          className="flex items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/10 px-3 py-2 text-xs font-semibold transition-colors hover:bg-white/20"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          {isHost ? `Switch to ${syncableServer}` : `Switch to ${syncableServer} and catch up`}
+        </button>
+      )}
+
       {!isHost && (canSteer || canJump) && (
         <button
           type="button"
@@ -166,16 +194,11 @@ export function WatchPartyPanel({ roomId, party, isHost, canSteer, canJump, sync
             <span className="text-xs font-semibold tabular-nums">{formatClock(party.hostPosition)}</span>
           </div>
           <p className="mt-1 text-[11px] leading-snug text-muted">
-            {canJump ? (
-              "The button above reloads the player here. It can't be nudged while running, so it won't hold the line on its own."
-            ) : syncableServer ? (
-              <>
-                Scrub to match, or switch to <strong className="font-semibold text-white/80">{syncableServer}</strong> to be
-                kept in step automatically.
-              </>
-            ) : (
-              "Scrub to match — no player for this title can be stepped automatically."
-            )}
+            {canJump
+              ? "The button above reloads the player here. It can't be nudged while running, so it won't hold the line on its own."
+              : syncableServer
+                ? "This source can't be moved at all. Switch above to be put at the host's time, or scrub here by eye."
+                : "Scrub to match — no player for this title can be moved from this page."}
           </p>
         </div>
       )}
