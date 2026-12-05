@@ -33,6 +33,17 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
  */
 const SEEKABLE_SERVERS = new Set(["megaplay"]);
 
+/**
+ * Whether this provider answers seek, asked of an id alone.
+ *
+ * Exported so a page can name the player that *would* sync before anyone joins
+ * a room — the warning a guest sees is useless if it names "the Main Player"
+ * when the main player of the lineup they are on is this one.
+ */
+export function isSeekableServer(id: string | null | undefined): boolean {
+  return Boolean(id && SEEKABLE_SERVERS.has(id));
+}
+
 /** Past this, a player that was reporting is treated as stopped rather than slow. */
 const SILENCE_MS = 4000;
 
@@ -69,6 +80,16 @@ export interface PlayerLink {
   seek: (to: number) => boolean;
   /** Whether this provider answers seek at all — what the UI warns about. */
   canSteer: boolean;
+  /**
+   * Whether this player has ever said where it is.
+   *
+   * Observed, not declared: a provider that posts nothing is indistinguishable
+   * from one nobody has pressed play on until it speaks once. It is the
+   * difference between a host the room can follow and a host who is a clock
+   * with no hands, so the panel says which it is rather than leaving a guest to
+   * read "press play" forever.
+   */
+  hasReported: () => boolean;
 }
 
 /**
@@ -85,7 +106,7 @@ export function usePlayerLink(frame: HTMLIFrameElement | null, serverId: string 
   // provider that hands its player to a nested frame is still addressable.
   const replyTo = useRef<MessageEventSource | null>(null);
 
-  const canSteer = Boolean(serverId && SEEKABLE_SERVERS.has(serverId));
+  const canSteer = isSeekableServer(serverId);
 
   useEffect(() => {
     position.current = null;
@@ -130,6 +151,7 @@ export function usePlayerLink(frame: HTMLIFrameElement | null, serverId: string 
     () => ({
       getPosition: () => position.current,
       isPlaying: () => lastReport.current > 0 && Date.now() - lastReport.current < SILENCE_MS,
+      hasReported: () => lastReport.current > 0,
       seek,
       canSteer,
     }),

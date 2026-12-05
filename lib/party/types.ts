@@ -30,7 +30,13 @@ export interface PartyRoom extends PartyMedia {
  * of two messages that cross can be told from the older one.
  */
 export interface HostState {
-  position: number;
+  /**
+   * Null when the host's provider does not report a position at all. Sending
+   * zero instead would be a lie the room cannot detect: guests would measure
+   * their drift against a clock stuck at the opening titles and, on a player
+   * that can be steered, obediently seek back to it.
+   */
+  position: number | null;
   paused: boolean;
   sentAt: number;
   /** Which episode the host is on, so a guest follows when the host moves. */

@@ -49,7 +49,7 @@ import { createParser, parseAsString, useQueryState, useQueryStates } from "nuqs
 import { StartWatchParty } from "@/components/party/StartWatchParty";
 import { WatchPartyPanel } from "@/components/party/WatchPartyPanel";
 import { isHosting } from "@/lib/party/hosting";
-import { usePlayerLink } from "@/lib/party/player-link";
+import { isSeekableServer, usePlayerLink } from "@/lib/party/player-link";
 import type { PartyMedia } from "@/lib/party/types";
 import { useWatchParty } from "@/lib/party/useWatchParty";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
@@ -755,6 +755,11 @@ export function WatchView({ id, type }: WatchViewProps) {
     [isTv, season, episode, moveTo],
   );
 
+  // Which source in this title's lineup, if any, the room could actually keep
+  // in step — the anime lineup leads with one that answers seek, the film and
+  // series lineups with one that does not.
+  const syncableServer = useMemo(() => servers.find((srv) => isSeekableServer(srv.id))?.name ?? null, [servers]);
+
   const party = useWatchParty({ roomId: partyId, isHost, media: partyMedia, player: playerLink, onFollow: followHost });
 
   /**
@@ -770,6 +775,7 @@ export function WatchView({ id, type }: WatchViewProps) {
       party={party}
       isHost={isHost}
       canSteer={playerLink.canSteer}
+      syncableServer={syncableServer}
       onLeave={() => void setPartyId(null)}
     />
   ) : null;

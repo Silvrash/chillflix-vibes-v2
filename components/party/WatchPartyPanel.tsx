@@ -11,6 +11,14 @@ export interface WatchPartyPanelProps {
   isHost: boolean;
   /** Whether the current provider can be steered — decides whether sync is promised. */
   canSteer: boolean;
+  /**
+   * The name of the player in *this* title's lineup that can be kept in step,
+   * or null when none of them can. Passed in rather than assumed: the anime
+   * lineup's Main Player answers seek and the film one's does not, so a warning
+   * that names "the Main Player" is right half the time and actively
+   * misleading the other half.
+   */
+  syncableServer: string | null;
   onLeave: () => void;
 }
 
@@ -29,6 +37,7 @@ const STATE_COPY: Record<SyncState, { label: string; tone: "good" | "wait" | "wa
   synced: { label: "In sync", tone: "good" },
   "catching-up": { label: "Catching up…", tone: "wait" },
   unsteerable: { label: "This player can't auto-sync", tone: "warn" },
+  "host-silent": { label: "Host's player isn't sharing a position", tone: "warn" },
   host: { label: "You're hosting", tone: "good" },
 };
 
@@ -37,7 +46,7 @@ function formatDrift(drift: number): string {
   return `${rounded}s ${drift > 0 ? "ahead" : "behind"}`;
 }
 
-export function WatchPartyPanel({ roomId, party, isHost, canSteer, onLeave }: WatchPartyPanelProps) {
+export function WatchPartyPanel({ roomId, party, isHost, canSteer, syncableServer, onLeave }: WatchPartyPanelProps) {
   const [copied, setCopied] = useState(false);
   const [draft, setDraft] = useState("");
   const [editingName, setEditingName] = useState(false);
@@ -121,10 +130,36 @@ export function WatchPartyPanel({ roomId, party, isHost, canSteer, onLeave }: Wa
         </button>
       )}
 
+      {/* The host's own problem, and the only one they can fix: nobody can
+          follow a player that has never said where it is. Shown to them alone,
+          because there is nothing a guest could do about it. */}
+      {isHost && !party.reporting && (
+        <p className="rounded-xl bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200/90">
+          This player hasn&rsquo;t reported a position yet, so there is nothing for the room to follow. Press play — and if the
+          badge stays like this, switch source: not every provider tells the page where it is.
+        </p>
+      )}
+
       {!canSteer && !isHost && (
         <p className="rounded-xl bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200/90">
-          Only the <strong className="font-semibold">Main Player</strong> can be kept in step automatically. On this one you will
-          have to scrub to the host&rsquo;s position yourself.
+          {syncableServer ? (
+            <>
+              Only <strong className="font-semibold">{syncableServer}</strong> can be kept in step automatically. Switch to it,
+              or scrub to the host&rsquo;s position yourself.
+            </>
+          ) : (
+            <>
+              No player for this title can be stepped automatically, so everyone keeps up by hand. The host&rsquo;s position is
+              in the badge above — scrub to it, and chat if you fall behind.
+            </>
+          )}
+        </p>
+      )}
+
+      {party.state === "host-silent" && (
+        <p className="rounded-xl bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200/90">
+          The host&rsquo;s player isn&rsquo;t telling the room where it is, so there is no position to follow. Only they can fix
+          it, by switching source — worth saying so in the chat.
         </p>
       )}
 

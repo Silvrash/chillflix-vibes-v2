@@ -27,6 +27,7 @@ export type SyncState =
   | "synced"
   | "catching-up" // A correction was just sent; the player is seeking.
   | "unsteerable" // This provider ignores seek — the guest must scrub by hand.
+  | "host-silent" // The host's provider reports no position, so there is nothing to follow.
   | "host"; // You are the one everyone else is following.
 
 export interface WatchPartyOptions {
@@ -46,6 +47,12 @@ export interface WatchParty {
   messages: ChatMessage[];
   /** How far behind (negative) or ahead (positive) of the host this viewer is. */
   drift: number | null;
+  /**
+   * Whether this viewer's own player has ever said where it is. False on a
+   * provider that posts nothing — which, for a host, means the room has no
+   * clock and the panel has to say so.
+   */
+  reporting: boolean;
   me: { id: string | null; name: string };
   rename: (name: string) => void;
   say: (body: string) => void;
@@ -85,10 +92,16 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
   // the player on demand, because what the panel shows has to change when it
   // changes — and the player reports through a ref that no render watches.
   const [playing, setPlaying] = useState(false);
+  // Separate from `playing`, which lapses after a few seconds of silence: this
+  // one latches, because "has never said anything" and "is paused" are
+  // different problems with different things to tell the viewer.
+  const [reporting, setReporting] = useState(false);
+  // Guest-side: whether the host's broadcasts carry a position at all.
+  const [hostClock, setHostClock] = useState(true);
 
   const channelRef = useRef<RealtimeChannel | null>(null);
   // The host's last word, stamped with *our* arrival time — see the note above.
-  const hostAt = useRef<{ position: number; paused: boolean; receivedAt: number } | null>(null);
+  const hostAt = useRef<{ position: number | null; paused: boolean; receivedAt: number } | null>(null);
   const lastSeekAt = useRef(0);
 
   // Read inside intervals and channel callbacks that must not be torn down and
@@ -172,6 +185,7 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
     if (!ready) return;
     let wasPlaying: boolean | null = null;
     const tick = () => {
+      if (playerRef.current.hasReported()) setReporting(true);
       const next = playerRef.current.isPlaying();
       if (next === wasPlaying) return;
       wasPlaying = next;
@@ -223,7 +237,7 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
     void channelRef.current?.send({
       type: "broadcast",
       event: "host",
-      payload: { position: position ?? 0, paused: !playerRef.current.isPlaying(), sentAt: Date.now(), media } satisfies HostState,
+      payload: { position, paused: !playerRef.current.isPlaying(), sentAt: Date.now(), media } satisfies HostState,
     });
   }, [ready, isHost, media]);
 
@@ -243,7 +257,7 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
 
   const expectedPosition = useCallback((): number | null => {
     const host = hostAt.current;
-    if (!host) return null;
+    if (!host || host.position === null) return null;
     if (host.paused) return host.position;
     return host.position + (Date.now() - host.receivedAt) / 1000;
   }, []);
@@ -253,6 +267,10 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
 
     const compare = () => {
       const expected = expectedPosition();
+      // A host who has spoken without ever naming a position is a host nobody
+      // can follow. Told apart from one who has not spoken yet, which is just
+      // the first few seconds of every room.
+      setHostClock(hostAt.current === null || hostAt.current.position !== null);
       const mine = playerRef.current.getPosition();
       if (expected === null || mine === null || !playerRef.current.isPlaying()) {
         setDrift(null);
@@ -306,10 +324,14 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
     if (!ready) return "connecting";
     if (isHost) return "host";
     if (!playing) return "waiting-for-play";
+    // Asked before the steering question, because it outranks it: a player that
+    // could be steered is no better off than one that cannot when there is
+    // nothing to steer it towards.
+    if (!hostClock) return "host-silent";
     if (!player.canSteer) return "unsteerable";
     if (catchingUp) return "catching-up";
     return "synced";
-  }, [ready, isHost, playing, player.canSteer, catchingUp]);
+  }, [ready, isHost, playing, hostClock, player.canSteer, catchingUp]);
 
-  return { ready, state, members, messages, drift, me: { id: myId, name }, rename, say, resync };
+  return { ready, state, members, messages, drift, reporting, me: { id: myId, name }, rename, say, resync };
 }
