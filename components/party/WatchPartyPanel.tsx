@@ -51,9 +51,17 @@ function formatClock(seconds: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
 }
 
+/**
+ * Seconds are the right unit for a drift of a few, and the wrong one the moment
+ * a viewer is minutes out: "364s behind" has to be divided before it means
+ * anything, and it is sitting next to a timestamp written the other way.
+ */
 function formatDrift(drift: number): string {
-  const rounded = Math.abs(drift) < 1 ? Math.abs(drift).toFixed(1) : Math.round(Math.abs(drift));
-  return `${rounded}s ${drift > 0 ? "ahead" : "behind"}`;
+  const abs = Math.abs(drift);
+  const where = drift > 0 ? "ahead" : "behind";
+  if (abs < 1) return `${abs.toFixed(1)}s ${where}`;
+  if (abs < 60) return `${Math.round(abs)}s ${where}`;
+  return `${formatClock(abs)} ${where}`;
 }
 
 export function WatchPartyPanel({ roomId, party, isHost, canSteer, syncableServer, onLeave }: WatchPartyPanelProps) {
@@ -141,13 +149,30 @@ export function WatchPartyPanel({ roomId, party, isHost, canSteer, syncableServe
         </button>
       )}
 
+      {/* One block, not three. The badge above already says this player cannot
+          be stepped and how far out this viewer is; repeating it in a paragraph
+          of its own left the same sentence on screen twice over a number that
+          is the only part anyone acts on. What is left is the timestamp and the
+          one line saying what to do with it. */}
       {!isHost && !canSteer && party.hostPosition !== null && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/10 px-3 py-2">
-          <span className="flex items-center gap-2 text-xs font-semibold">
-            <Clock className="h-3.5 w-3.5" />
-            Host is at
-          </span>
-          <span className="text-xs font-semibold tabular-nums">{formatClock(party.hostPosition)}</span>
+        <div className="rounded-xl border border-white/10 bg-white/10 px-3 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 text-xs font-semibold">
+              <Clock className="h-3.5 w-3.5" />
+              Host is at
+            </span>
+            <span className="text-xs font-semibold tabular-nums">{formatClock(party.hostPosition)}</span>
+          </div>
+          <p className="mt-1 text-[11px] leading-snug text-muted">
+            {syncableServer ? (
+              <>
+                Scrub to match, or switch to <strong className="font-semibold text-white/80">{syncableServer}</strong> to be
+                kept in step automatically.
+              </>
+            ) : (
+              "Scrub to match — no player for this title can be stepped automatically."
+            )}
+          </p>
         </div>
       )}
 
@@ -158,22 +183,6 @@ export function WatchPartyPanel({ roomId, party, isHost, canSteer, syncableServe
         <p className="rounded-xl bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200/90">
           This player hasn&rsquo;t reported a position yet, so there is nothing for the room to follow. Press play — and if the
           badge stays like this, switch source: not every provider tells the page where it is.
-        </p>
-      )}
-
-      {!canSteer && !isHost && (
-        <p className="rounded-xl bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200/90">
-          {syncableServer ? (
-            <>
-              Only <strong className="font-semibold">{syncableServer}</strong> can be kept in step automatically. Switch to it,
-              or scrub to the host&rsquo;s position yourself.
-            </>
-          ) : (
-            <>
-              No player for this title can be stepped automatically, so everyone keeps up by hand. The host&rsquo;s position is
-              in the badge above — scrub to it, and chat if you fall behind.
-            </>
-          )}
         </p>
       )}
 
