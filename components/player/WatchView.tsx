@@ -792,10 +792,10 @@ export function WatchView({ id, type }: WatchViewProps) {
 
             {/* Both control groups are the same glass track so they read as one
                 row of transport controls; on a phone they stack full-width. */}
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
               <ServerTabs servers={servers} value={server.id} onChange={selectServer} />
               {isTv && (
-                <div className="flex w-full items-center gap-1 rounded-2xl border border-white/10 bg-white/[0.04] p-1 sm:w-auto">
+                <div className="flex w-full items-center gap-0.5 rounded-xl border border-white/10 bg-white/[0.04] p-0.5 sm:w-auto">
                   <EpisodeNavButton
                     direction="prev"
                     disabled={atFirstEpisode}
@@ -803,7 +803,7 @@ export function WatchView({ id, type }: WatchViewProps) {
                     buttonRef={previousButton}
                     handOffTo={nextButton}
                   />
-                  <span className="flex-1 px-2 text-center text-sm font-semibold tabular-nums text-white sm:flex-none sm:min-w-[86px]">
+                  <span className="flex-1 px-2 text-center text-[13px] font-semibold tabular-nums text-white sm:flex-none sm:min-w-[80px]">
                     S{pad2(season)} · E{pad2(episode)}
                   </span>
                   <EpisodeNavButton
@@ -817,8 +817,8 @@ export function WatchView({ id, type }: WatchViewProps) {
               )}
             </div>
 
-            {startPartyButton && <div className="mt-4">{startPartyButton}</div>}
-            {!isTv && partyPanel && <div className="mt-4">{partyPanel}</div>}
+            {startPartyButton && <div className="mt-2">{startPartyButton}</div>}
+            {!isTv && partyPanel && <div className="mt-2">{partyPanel}</div>}
 
             {/* The title is the way back to the detail page, so it says so with an
                 arrow rather than by turning a colour on hover. */}
@@ -950,7 +950,7 @@ function ServerTabs({ servers, value, onChange }: { servers: StreamServer[]; val
     // them breaks one control into two ragged rows. On phones the group instead
     // takes the full width, sharing it equally between the short form of each
     // name, so it stays a single row of pills inside one border.
-    <div className="flex w-full items-center gap-1 rounded-2xl border border-white/10 bg-white/[0.04] p-1 sm:w-auto">
+    <div className="flex w-full items-center gap-0.5 rounded-xl border border-white/10 bg-white/[0.04] p-0.5 sm:w-auto">
       {servers.map((srv) => (
         <button
           key={srv.id}
@@ -961,7 +961,7 @@ function ServerTabs({ servers, value, onChange }: { servers: StreamServer[]; val
           aria-label={srv.name}
           aria-pressed={srv.id === value}
           className={cn(
-            "flex-1 basis-0 whitespace-nowrap rounded-xl px-3 py-2 text-center text-xs font-semibold transition-colors sm:flex-none sm:px-4 sm:text-sm",
+            "flex-1 basis-0 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-center text-xs font-semibold transition-colors sm:flex-none sm:px-3.5 sm:text-[13px]",
             srv.id === value ? "bg-white text-black" : "text-muted hover:bg-white/10 hover:text-white",
           )}
         >
@@ -1268,13 +1268,13 @@ function EpisodeNavButton({
       disabled={disabled}
       aria-label={isPrev ? "Previous episode" : "Next episode"}
       className={cn(
-        "flex items-center gap-1 rounded-xl px-2.5 py-2 text-sm font-medium transition-colors sm:px-3",
+        "flex items-center gap-1 rounded-lg px-2 py-1.5 text-[13px] font-medium transition-colors sm:px-2.5",
         disabled ? "cursor-not-allowed text-white/30" : "text-accent hover:bg-white/10 hover:text-white",
       )}
     >
-      {isPrev && <ChevronLeft className="h-4 w-4" />}
+      {isPrev && <ChevronLeft className="h-3.5 w-3.5" />}
       <span className="hidden sm:inline">{isPrev ? "Prev" : "Next"}</span>
-      {!isPrev && <ChevronRight className="h-4 w-4" />}
+      {!isPrev && <ChevronRight className="h-3.5 w-3.5" />}
     </button>
   );
 }
@@ -1423,7 +1423,7 @@ function EpisodeList({
     // only does it from `lg` up: there the player is sticky and stays put while
     // this column moves under it, and below that breakpoint the list sits under
     // the player, so the same scroll would push what is playing off screen.
-    <div className="space-y-2.5">
+    <div className="space-y-1.5">
       {episodes.map((ep, index) => {
         const active = ep.episode_number === current;
         const still = getTMDBImageUrl(ep.still_path, "w300");
@@ -1441,7 +1441,7 @@ function EpisodeList({
             disabled={air.upcoming}
             aria-current={active}
             className={cn(
-              "flex w-full gap-3 rounded-2xl border p-2.5 text-left transition",
+              "flex w-full gap-2.5 rounded-xl border p-2 text-left transition",
               active ? "border-white/25 bg-white/[0.08]" : "border-white/10 bg-white/[0.03]",
               air.upcoming ? "cursor-default opacity-60" : "hover:bg-white/[0.09] hover:ring-1 hover:ring-white/20",
             )}
@@ -1450,8 +1450,11 @@ function EpisodeList({
                 pre-aspect-ratio fallback for old TV browsers is a percentage padding,
                 and percentages resolve against the containing block — put both on one
                 flex item and the still is sized off the whole row instead of off w-28. */}
-            <div className="w-28 shrink-0">
-              <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-surface-light">
+            {/* Narrow enough that the row's height is set by its three lines of
+                text rather than by the still — the still is a glance, not the
+                thing being read. */}
+            <div className="w-20 shrink-0">
+              <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-surface-light">
                 {still ? (
                   <img src={still} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
                 ) : (
@@ -1461,31 +1464,34 @@ function EpisodeList({
                 )}
                 {active && (
                   <span className="absolute inset-0 flex items-center justify-center bg-black/45">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white">
-                      <Play className="h-3.5 w-3.5 fill-black text-black" />
+                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white">
+                      <Play className="h-3 w-3 fill-black text-black" />
                     </span>
                   </span>
                 )}
               </div>
             </div>
-            <div className="min-w-0 flex-1 py-0.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span
-                    className={cn("text-[11px] font-semibold uppercase tracking-[0.14em]", active ? "text-white" : "text-muted")}
-                  >
+            {/* Two lines, not four. The number used to have a row of its own
+                above the title; it reads as one phrase with it — the same
+                "E27 · Stand Alone" the now-playing block uses — and a season of
+                sixty rows is a column you scroll past, not one you read. */}
+            <div className="min-w-0 flex-1 self-center">
+              <div className="flex items-baseline justify-between gap-2">
+                <p className="min-w-0 flex-1 truncate text-[13px] font-semibold leading-tight text-white">
+                  <span className={cn("tabular-nums", active ? "text-white" : "text-muted")}>
                     E{pad2(ep.episode_number)}
+                  </span>{" "}
+                  · {ep.name}
+                </p>
+                {isFinale && (
+                  <span className="shrink-0 rounded-full bg-white/10 px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-white/80">
+                    Finale
                   </span>
-                  {isFinale && (
-                    <span className="shrink-0 rounded-full bg-white/10 px-2 py-px text-[10px] font-bold uppercase tracking-wide text-white/80">
-                      Finale
-                    </span>
-                  )}
-                </span>
+                )}
                 {air.label && (
                   <span
                     className={cn(
-                      "flex shrink-0 items-center gap-1 text-[11px]",
+                      "flex shrink-0 items-center gap-1 text-[11px] leading-tight",
                       air.upcoming ? "font-medium text-white/75" : "text-muted",
                     )}
                   >
@@ -1494,8 +1500,7 @@ function EpisodeList({
                   </span>
                 )}
               </div>
-              <p className="mt-1 truncate text-sm font-semibold text-white">{ep.name}</p>
-              {ep.overview && <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted">{ep.overview}</p>}
+              {ep.overview && <p className="mt-1 truncate text-[11px] leading-snug text-muted">{ep.overview}</p>}
             </div>
           </button>
         );

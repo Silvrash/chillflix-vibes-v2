@@ -63,27 +63,27 @@ export function StartWatchParty({ media, onStarted }: StartWatchPartyProps) {
   };
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3 sm:p-4">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10">
-          <Users className="h-5 w-5" />
+    <div className="rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/10">
+          <Users className="h-3.5 w-3.5" />
         </span>
 
-        {/* Wide enough to keep its two lines readable before it gives up and
-            takes a row of its own, which is what pushes the controls below it
-            on a phone rather than squeezing them. */}
-        <div className="min-w-[13rem] flex-1">
-          <p className="text-sm font-semibold">Watch together</p>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted">
-            Open a room on what you are watching — everyone stays in sync, with chat beside the player.
+        {/* One line each, and the pitch is the first thing to go when the row
+            runs out of width: by then the heading and the button beside it have
+            already said what this does. */}
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[13px] font-semibold leading-tight">Watch together</p>
+          <p className="hidden truncate text-[11px] leading-tight text-muted sm:block">
+            Everyone stays in sync, with chat beside the player.
           </p>
         </div>
 
-        <div className="flex w-full items-center gap-2 sm:w-auto">
+        <div className="flex w-full items-center gap-1.5 sm:w-auto">
           <div
             role="group"
             aria-label="Who can find this room"
-            className="flex items-center gap-1 rounded-2xl border border-white/10 bg-white/[0.04] p-1"
+            className="flex items-center gap-0.5 rounded-xl border border-white/10 bg-white/[0.04] p-0.5"
           >
             {VISIBILITY.map((option) => (
               <button
@@ -93,7 +93,7 @@ export function StartWatchParty({ media, onStarted }: StartWatchPartyProps) {
                 aria-pressed={isPublic === option.value}
                 onClick={() => setIsPublic(option.value)}
                 className={cn(
-                  "whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors",
+                  "whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors",
                   isPublic === option.value ? "bg-white text-black" : "text-muted hover:bg-white/10 hover:text-white",
                 )}
               >
@@ -106,15 +106,15 @@ export function StartWatchParty({ media, onStarted }: StartWatchPartyProps) {
             type="button"
             onClick={() => void start()}
             disabled={busy}
-            className="flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-black transition-colors hover:bg-white/85 disabled:opacity-60 sm:flex-none"
+            className="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-white px-3 py-1.5 text-[13px] font-semibold text-black transition-colors hover:bg-white/85 disabled:opacity-60 sm:flex-none"
           >
-            {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {busy ? "Opening…" : "Start a room"}
           </button>
         </div>
       </div>
 
-      {error && <p className="mt-3 text-xs text-amber-300">{error}</p>}
+      {error && <p className="mt-2 text-[11px] text-amber-300">{error}</p>}
     </div>
   );
 }
