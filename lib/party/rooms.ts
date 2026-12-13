@@ -99,13 +99,18 @@ function subjectColumns(subject: PartySubject): Record<string, unknown> {
       poster_path: subject.posterPath ?? null,
     };
   }
+  // The two football columns are deliberately absent rather than sent as null.
+  // A room about a film has nothing to say about a fixture, and naming a column
+  // is what makes a statement depend on it: PostgREST rejects the whole insert
+  // with 42703 when the column is not there, so writing `fixture_id: null` here
+  // made every ordinary room — film, series and anime alike — fail on any
+  // deployment that had not yet run supabase/watch-party-sports.sql. Football
+  // may require its own migration; Watch Together must not be taken down by it.
   return {
     media_type: subject.mediaType,
     tmdb_id: subject.tmdbId,
     season: subject.season ?? null,
     episode: subject.episode ?? null,
-    fixture_id: null,
-    competition_code: null,
     title: subject.title,
     poster_path: subject.posterPath ?? null,
   };
