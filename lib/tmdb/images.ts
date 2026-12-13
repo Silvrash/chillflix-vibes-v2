@@ -1,6 +1,9 @@
+import { ANIME_LANGUAGE_PARAM, ANIMATION_GENRE } from "./anime";
+
+/** The anime rows' /discover filters. The language half is the shared set, not a second copy of it. */
 export const ANIME_FILTERS = {
-  with_genres: "16",
-  with_original_language: "ja",
+  with_genres: String(ANIMATION_GENRE),
+  with_original_language: ANIME_LANGUAGE_PARAM,
 } as const;
 
 export function getTMDBImageUrl(path?: string | null, imageSize = "w342"): string {

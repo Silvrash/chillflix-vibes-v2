@@ -1,4 +1,5 @@
 import type { Preset } from "@/lib/presets";
+import { ANIME_LANGUAGE_PARAM } from "./anime";
 import { MediaType } from "./queries";
 
 /**
@@ -168,7 +169,7 @@ export function filterStateToParams(
     params["vote_count.gte"] = state.minVotes;
   }
 
-  const language = state.language || (animeOnly ? "ja" : "");
+  const language = state.language || (animeOnly ? ANIME_LANGUAGE_PARAM : "");
   if (language) params.with_original_language = language;
 
   if (state.extra) {

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAnimeChain } from "@/lib/streaming/anime-chain";
+import { RUN_FORMATS, getAnimeChain, getMainEntry } from "@/lib/streaming/anime-chain";
 
 /**
  * Resolve a TMDB id to its AniList / MyAnimeList id via ani.zip.
@@ -65,7 +65,18 @@ export async function GET(request: NextRequest, { params }: { params: { tmdbId: 
     const matched = !mediaType || belongsToMediaType(mappings.type, mediaType);
     if (!matched) return NextResponse.json(NO_MAPPING);
 
-    const anilistId = mappings.anilist_id ?? null;
+    // What ani.zip says, which is usually the run and occasionally a short
+    // filed beside it. A format that is not a numbered run cannot be the thing
+    // a numbered episode lives in, so it is treated as suspect and `getMainEntry`
+    // is asked for the run it belongs to; MOVIE is suspect only when the caller
+    // said they were asking about a series, because an anime film maps to MOVIE
+    // quite correctly. When nothing unambiguous comes back, ani.zip's answer
+    // stands — no worse than before, and never silently swapped for a guess.
+    const mappedType = String(mappings.type ?? "").toUpperCase();
+    const suspect = mappedType !== "" && !RUN_FORMATS.has(mappedType) && (mappedType !== "MOVIE" || mediaType === "tv");
+    const mapped = mappings.anilist_id ?? null;
+    const anilistId = mapped && suspect ? ((await getMainEntry(mapped)) ?? mapped) : mapped;
+
     // The whole run, so the caller can turn a TMDB episode into the AniList
     // entry that actually holds it. Sent with the ids rather than resolved here
     // because it is per-show and the position is per-episode: one request then
@@ -73,7 +84,11 @@ export async function GET(request: NextRequest, { params }: { params: { tmdbId: 
     const chain = anilistId ? await getAnimeChain(anilistId) : [];
 
     return NextResponse.json(
-      { anilistId, malId: mappings.mal_id ?? null, chain },
+      // The root entry's own MAL id in preference to ani.zip's, because the two
+      // part company exactly when the rescue above fires: `mal_id` would still
+      // name the short. Where nothing was rescued they agree, so this is the
+      // same number by a more reliable route.
+      { anilistId, malId: chain[0]?.malId ?? mappings.mal_id ?? null, chain },
       { headers: { "Cache-Control": `public, s-maxage=${WEEK}, stale-while-revalidate=86400` } },
     );
   } catch {

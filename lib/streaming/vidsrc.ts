@@ -342,6 +342,34 @@ export function resolveChainEpisode(chain: AnimeChainEntry[] | undefined, absolu
 }
 
 /**
+ * Whether the AniList-keyed players can address this episode at all.
+ *
+ * `resolveChainEpisode` returning null means "do not remap", and the lineup
+ * answers that by falling back to the root entry with the viewer's own episode
+ * number. For an ordinary single-cour show that is right. For an episode that
+ * is demonstrably past the end of the root entry it is not: Black Clover season
+ * 2 episode 11 is the 181st episode of a run whose first entry holds 170, so
+ * the fallback asks that first entry for its episode 11 — a real episode, from
+ * the wrong season, which plays. Quietly wrong is the one outcome this module
+ * is written to avoid, so those episodes go to the TMDB-keyed lineup instead,
+ * which at least addresses the right show.
+ *
+ * The narrow condition matters. A cour that is still airing has no announced
+ * episode count — AniList reports 0 — and `resolveChainEpisode` stops at it for
+ * exactly that reason, which is most of the anime anyone is watching week to
+ * week. Those still take the fallback, because an unknown length cannot rule
+ * the episode out; only a known length that the episode exceeds can.
+ */
+export function chainCanAddress(chain: AnimeChainEntry[] | undefined, absolute: number): boolean {
+  // Nothing known about the run: unchanged behaviour, which is the whole
+  // fallback this guard is narrowing and not a case it means to catch.
+  if (!chain?.length) return true;
+  if (resolveChainEpisode(chain, absolute)) return true;
+  const first = chain[0];
+  return first.episodes <= 0 || absolute <= first.episodes;
+}
+
+/**
  * Server lineup for anime: the three AniList-keyed sources lead, then megaplay
  * a second time under its MyAnimeList id, then vidlink as the one
  * general-catalogue fallback. Falls back to the standard lineup when the

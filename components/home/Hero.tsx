@@ -7,6 +7,7 @@ import Autoplay from "embla-carousel-autoplay";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Info, Play, Star } from "lucide-react";
 import { getTMDBImageUrl, ANIME_FILTERS } from "@/lib/tmdb/images";
+import { isAnimeLanguage } from "@/lib/tmdb/anime";
 import { getYear, normalizeRating } from "@/lib/utils";
 import { MediaType, TimeWindow, getTrendingMoviesQuery, getTrendingTVShowsQuery, type TrendingItem } from "@/lib/tmdb/queries";
 import { Spinner } from "@/components/ui/Spinner";
@@ -21,7 +22,6 @@ import { useClaimItems } from "./shown-titles";
  * out of the movie hero — and would let one into the anime hero.
  */
 const ANIME_GENRE_IDS = ANIME_FILTERS.with_genres.split(",").map(Number);
-const ANIME_LANGUAGE = ANIME_FILTERS.with_original_language;
 
 /** Titles the carousel rotates through — and so, exactly, the titles it claims from the rows below. */
 const SLIDES = 8;
@@ -57,7 +57,7 @@ export function Hero({ mediaType, animeOnly, order, rankedBelow }: HeroProps) {
       .filter((item) => !reserved.has(item.id))
       .filter((item) => {
         const genres = new Set(item.genre_ids);
-        const isAnime = item.original_language === ANIME_LANGUAGE && ANIME_GENRE_IDS.some((id) => genres.has(id));
+        const isAnime = isAnimeLanguage(item.original_language) && ANIME_GENRE_IDS.some((id) => genres.has(id));
         if (animeOnly) return isAnime;
         if (mediaType === MediaType.movie) return item.media_type === MediaType.movie && !isAnime;
         return item.media_type === MediaType.tv && !isAnime;

@@ -9,12 +9,14 @@ import {
   STREAM_SERVERS,
   absoluteEpisode,
   getAnimeServers,
+  chainCanAddress,
   resolveChainEpisode,
   serverIndexById,
   type AnimeChainEntry,
   type StreamServer,
 } from "@/lib/streaming/vidsrc";
 import { getTMDBImageUrl } from "@/lib/tmdb/images";
+import { ANIMATION_GENRE, isAnimeLanguage } from "@/lib/tmdb/anime";
 import {
   MediaType,
   getMovieDetailsQuery,
@@ -381,7 +383,7 @@ export function WatchView({ id, type }: WatchViewProps) {
   // regard to media type — restricting this to TV would leave an anime film on
   // a different player on the web than the one the TV and embed hand a viewer.
   const originalLanguage = isTv ? tv.data?.original_language : movie.data?.original_language;
-  const isAnime = genres.some((g) => g.id === 16) && originalLanguage === "ja";
+  const isAnime = genres.some((g) => g.id === ANIMATION_GENRE) && isAnimeLanguage(originalLanguage);
   // The media type is part of the key and part of the request. TMDB numbers
   // movies and series separately and the two ranges overlap heavily, so series
   // 1429 (Attack on Titan) and movie 1429 ("25th Hour") are different titles
@@ -424,6 +426,17 @@ export function WatchView({ id, type }: WatchViewProps) {
     const absolute = absoluteEpisode(tv.data?.seasons, season, episode);
     return resolveChainEpisode(animeId.data?.chain, absolute) ?? undefined;
   }, [isTv, anilistId, tv.data?.seasons, season, episode, animeId.data?.chain]);
+
+  /**
+   * Whether the AniList-keyed players can address this episode at all — see
+   * `chainCanAddress`. A film is always addressable: it is one thing, and there
+   * is no run to fall off the end of.
+   */
+  const animeAddressable = useMemo(() => {
+    if (!isTv) return true;
+    const absolute = absoluteEpisode(tv.data?.seasons, season, episode);
+    return chainCanAddress(animeId.data?.chain, absolute);
+  }, [isTv, tv.data?.seasons, season, episode, animeId.data?.chain]);
 
   // What the season control can offer. Gating the control on the options
   // themselves shows it whenever there is somewhere else to go, and hides it
@@ -678,8 +691,9 @@ export function WatchView({ id, type }: WatchViewProps) {
   // back to its own media type's lineup the way the embed route does, where
   // `getAnimeServers(null)` would instead put a third player under a film.
   const servers = useMemo<StreamServer[]>(
-    () => (anilistId ? getAnimeServers(anilistId, animeEpisode, malId) : isTv ? STREAM_SERVERS : MOVIE_SERVERS),
-    [isTv, anilistId, animeEpisode, malId],
+    () =>
+      anilistId && animeAddressable ? getAnimeServers(anilistId, animeEpisode, malId) : isTv ? STREAM_SERVERS : MOVIE_SERVERS,
+    [isTv, anilistId, animeEpisode, malId, animeAddressable],
   );
   // A remembered provider need not be in this lineup at all — vidnest on a film,
   // vidsrc.to on the shorter movie lineup — and then the main player is what

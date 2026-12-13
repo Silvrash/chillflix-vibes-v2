@@ -51,6 +51,28 @@ const MAX_CHAIN_LENGTH = 16;
  */
 const CHAIN_FORMATS = new Set(["TV", "TV_SHORT", "ONA"]);
 
+/**
+ * The relations of one entry, for when ani.zip has answered with the wrong one.
+ *
+ * Kept apart from CHAIN_QUERY because it asks a different question: that one
+ * walks forwards along SEQUEL to build a run, this one looks sideways for the
+ * run a stray entry belongs to.
+ */
+const RELATIONS_QUERY = `
+  query ($id: Int) {
+    Media(id: $id, type: ANIME) {
+      id
+      format
+      relations {
+        edges {
+          relationType
+          node { id type format episodes }
+        }
+      }
+    }
+  }
+`;
+
 const CHAIN_QUERY = `
   query ($id: Int) {
     Media(id: $id, type: ANIME) {
@@ -75,6 +97,7 @@ interface AniListNode {
 
 interface AniListMedia {
   id: number;
+  format?: string | null;
   /** This entry's MyAnimeList id, which megaplay accepts in place of the AniList one. */
   idMal?: number | null;
   episodes?: number | null;
@@ -188,5 +211,85 @@ export const getAnimeChain = unstable_cache(
     return chain.map((entry, index) => ({ ...entry, ...tvdb[index] }));
   },
   ["anime-chain"],
+  { revalidate: WEEK, tags: ["anime-chain"] },
+);
+
+/**
+ * The formats a numbered run is told in. A SPECIAL, an OVA or a MOVIE is not
+ * one, however much it belongs to the same show.
+ */
+export const RUN_FORMATS = CHAIN_FORMATS;
+
+/**
+ * Which relation leads from a stray entry back to the run it belongs to, in the
+ * order they are trusted.
+ *
+ * PARENT is the plain statement of it. ALTERNATIVE is what AniList actually
+ * uses for the case this exists to fix — the Jump Festa short is filed as an
+ * alternative version of the Black Clover series, not as its child. SIDE_STORY
+ * is last and is the loosest of the three, so it only decides when neither of
+ * the others answered.
+ *
+ * SEQUEL and PREQUEL are deliberately absent. They relate two runs to each
+ * other rather than a stray to its run, and following one would land a viewer
+ * in a neighbouring season that looks right and is not.
+ */
+const PARENT_RELATIONS = ["PARENT", "ALTERNATIVE", "SIDE_STORY"];
+
+/**
+ * The numbered run a side entry belongs to, or null if there is no clear one.
+ *
+ * ani.zip maps a TMDB id to a single AniList entry, and for some shows it picks
+ * a side entry instead of the run: `themoviedb_id=73223` — Black Clover, a
+ * series of 170 episodes — answers with `black-clover-jump-festa-2016-special`,
+ * an OVA of one. Every AniList-keyed player then asks that one-episode short
+ * for episode 11 and comes back empty, which is what it did until this existed.
+ * Asking ani.zip by the TVDB id instead changes nothing; their index points at
+ * the short from both directions.
+ *
+ * Resolved by id rather than by searching for the title, which is the part that
+ * would quietly go wrong: anime titles collide, transliterate several ways, and
+ * a near-miss would play a different show without ever looking broken. A
+ * relation is a statement AniList itself makes.
+ *
+ * Only an unambiguous answer is taken. Where a relation type offers more than
+ * one run, nothing is returned and the caller keeps what ani.zip said — still
+ * wrong, but wrong in the way it already was, rather than newly and invisibly
+ * wrong in a different one.
+ */
+export const getMainEntry = unstable_cache(
+  async (anilistId: number): Promise<number | null> => {
+    try {
+      const res = await fetch(ANILIST_ENDPOINT, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json", "user-agent": USER_AGENT },
+        body: JSON.stringify({ query: RELATIONS_QUERY, variables: { id: anilistId } }),
+        cache: "no-store",
+      });
+      if (!res.ok) return null;
+
+      const media: AniListMedia | null = (await res.json())?.data?.Media ?? null;
+      if (!media) return null;
+
+      const edges = media.relations?.edges ?? [];
+      for (const relation of PARENT_RELATIONS) {
+        const runs = edges.filter(
+          (edge) =>
+            edge?.relationType === relation &&
+            edge.node?.type === "ANIME" &&
+            RUN_FORMATS.has(edge.node?.format ?? "") &&
+            edge.node?.id !== anilistId,
+        );
+        // Exactly one, or it is a guess. Two alternatives of a show are two
+        // different runs and nothing here can say which the viewer meant.
+        if (runs.length === 1) return runs[0].node?.id ?? null;
+        if (runs.length > 1) return null;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
+  ["anime-main-entry"],
   { revalidate: WEEK, tags: ["anime-chain"] },
 );

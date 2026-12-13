@@ -5,6 +5,7 @@ import {
   STREAM_SERVERS,
   absoluteEpisode,
   getAnimeServers,
+  chainCanAddress,
   resolveChainEpisode,
   type StreamServer,
 } from "@/lib/streaming/vidsrc";
@@ -186,7 +187,12 @@ async function resolveAnimePosition(tmdbId: number, anilistId: number, season: n
     // fetched; one season means the TMDB episode is already the absolute one.
     const seasons = season > 1 ? (await getDetails<TVDetails>(MediaType.tv, tmdbId)).seasons : undefined;
     const chain = await getAnimeChain(anilistId);
-    return resolveChainEpisode(chain, absoluteEpisode(seasons, season, episode)) ?? undefined;
+    const absolute = absoluteEpisode(seasons, season, episode);
+    // `addressable` rides along because the chain is already in hand here and
+    // fetching it twice to ask one more question of it would be wasteful. See
+    // `chainCanAddress`: it is what keeps an episode past the end of the run
+    // off a player that would answer with the wrong season's episode.
+    return { position: resolveChainEpisode(chain, absolute) ?? undefined, addressable: chainCanAddress(chain, absolute) };
   } catch {
     return undefined;
   }
@@ -199,12 +205,19 @@ export default async function EmbedPage({ params, searchParams }: EmbedPageProps
   const episode = parsePosition(searchParams.episode, 1);
   const anilistId = searchParams.anilist ? parseInt(searchParams.anilist, 10) : null;
 
-  const animeEpisode =
-    anilistId && type === MediaType.tv ? await resolveAnimePosition(id, anilistId, season, episode) : undefined;
+  const anime = anilistId && type === MediaType.tv ? await resolveAnimePosition(id, anilistId, season, episode) : undefined;
+  const animeEpisode = anime?.position;
 
   // Same lineups as the watch page: anime leads with vidnest, movies use the
   // two most reliable players, other TV gets the full list.
-  const servers = anilistId ? getAnimeServers(anilistId, animeEpisode) : type === MediaType.tv ? STREAM_SERVERS : MOVIE_SERVERS;
+  // `addressable` defaults true: a film has no run to fall off the end of, and
+  // a failed lookup leaves the fallback exactly as it was.
+  const servers =
+    anilistId && (anime?.addressable ?? true)
+      ? getAnimeServers(anilistId, animeEpisode)
+      : type === MediaType.tv
+        ? STREAM_SERVERS
+        : MOVIE_SERVERS;
 
   const server = servers[requestedIndex(servers, searchParams.player, searchParams.server)];
 
