@@ -55,6 +55,7 @@ const CHAIN_QUERY = `
   query ($id: Int) {
     Media(id: $id, type: ANIME) {
       id
+      idMal
       episodes
       relations {
         edges {
@@ -74,6 +75,8 @@ interface AniListNode {
 
 interface AniListMedia {
   id: number;
+  /** This entry's MyAnimeList id, which megaplay accepts in place of the AniList one. */
+  idMal?: number | null;
   episodes?: number | null;
   relations?: { edges?: { relationType?: string | null; node?: AniListNode | null }[] | null } | null;
 }
@@ -125,7 +128,9 @@ async function fetchTvdbRange(anilistId: number): Promise<{ tvdbSeason?: number;
 }
 
 /** One entry, and the id of the entry that continues it. `null` when AniList cannot be reached. */
-async function fetchEntry(anilistId: number): Promise<{ episodes: number; sequelId: number | null } | null> {
+async function fetchEntry(
+  anilistId: number,
+): Promise<{ episodes: number; malId: number | null; sequelId: number | null } | null> {
   try {
     const res = await fetch(ANILIST_ENDPOINT, {
       method: "POST",
@@ -145,7 +150,7 @@ async function fetchEntry(anilistId: number): Promise<{ episodes: number; sequel
     const sequel = (media.relations?.edges ?? [])?.find(
       (edge) => edge?.relationType === "SEQUEL" && edge.node?.type === "ANIME" && CHAIN_FORMATS.has(edge.node?.format ?? ""),
     );
-    return { episodes: media.episodes ?? 0, sequelId: sequel?.node?.id ?? null };
+    return { episodes: media.episodes ?? 0, malId: media.idMal ?? null, sequelId: sequel?.node?.id ?? null };
   } catch {
     return null;
   }
@@ -174,7 +179,7 @@ export const getAnimeChain = unstable_cache(
       // episodes map correctly and the later ones fall back, which beats
       // discarding a good prefix because the tail could not be reached.
       if (!entry) break;
-      chain.push({ anilistId: current, episodes: entry.episodes });
+      chain.push({ anilistId: current, episodes: entry.episodes, malId: entry.malId });
       current = entry.sequelId;
     }
 

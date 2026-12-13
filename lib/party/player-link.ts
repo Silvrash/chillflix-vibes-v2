@@ -30,8 +30,14 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
  * Only providers proven to answer are listed as seekable. Guessing wrong is
  * worse than not syncing: a player that ignores seek leaves a guest convinced
  * they are in sync while drifting, and the panel would have no way to say so.
+ *
+ * `megaplay-mal` is that same player under a second id. The anime lineup offers
+ * megaplay twice — once addressed by AniList id, once by MyAnimeList id —
+ * because its AniList mapping is incomplete. One provider behind both, so one
+ * set of capabilities: whichever id found the episode, it is the same page
+ * answering the same message.
  */
-const SEEKABLE_SERVERS = new Set(["megaplay"]);
+const SEEKABLE_SERVERS = new Set(["megaplay", "megaplay-mal"]);
 
 /**
  * Whether this provider answers seek, asked of an id alone.

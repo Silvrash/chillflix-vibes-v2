@@ -105,8 +105,7 @@ export const vidLink: StreamServer = {
   id: "vidlink",
   name: "Main Player",
   getMovieLink: (tmdbId, opts) => `https://vidlink.pro/movie/${tmdbId}?${vidlinkOpts(opts)}`,
-  getEpisodeLink: (tmdbId, season, episode, opts) =>
-    `https://vidlink.pro/tv/${tmdbId}/${season}/${episode}?${vidlinkOpts(opts)}`,
+  getEpisodeLink: (tmdbId, season, episode, opts) => `https://vidlink.pro/tv/${tmdbId}/${season}/${episode}?${vidlinkOpts(opts)}`,
 };
 
 export const vidSrcMe: StreamServer = {
@@ -202,6 +201,36 @@ export function megaplayAnime(anilistId: number, episodeOverride?: number): Stre
 }
 
 /**
+ * megaplay again, found by MyAnimeList id instead of AniList id.
+ *
+ * The same player over the same library; the only thing that changes is which
+ * id locates the episode. It earns a slot because of the gap named above — not
+ * every title megaplay holds is mapped to an AniList id yet — and that gap is
+ * the one way the Main Player comes up empty on a title the provider actually
+ * has. A second address costs a pill and resolves exactly those.
+ *
+ * Measured rather than assumed. Blue Box season 2 episode 1 was loaded in three
+ * iframes at once — by megaplay's own catalogue id, by AniList id and by MAL id
+ * — with each frame's `time` events attributed to it by `contentWindow`, so one
+ * playing frame could not vouch for the others. All three reported the same
+ * 1540.12-second duration and agreed on position to within ten milliseconds, so
+ * the MAL form is not quietly a different cut, cour or episode.
+ *
+ * `/stream/mal/<id>/<episode>/sub` is one of the three forms megaplay answers.
+ * `/stream/m-2/<id>/…` is not: it returns that site's own 404 page rather than
+ * the "can't find the file" page the three real forms share when they are
+ * fetched outside an iframe.
+ */
+export function megaplayAnimeByMal(malId: number, episodeOverride?: number): StreamServer {
+  return {
+    id: "megaplay-mal",
+    name: "Spare Player",
+    getMovieLink: () => `https://megaplay.buzz/stream/mal/${malId}/1/sub`,
+    getEpisodeLink: (_tmdbId, _season, episode) => `https://megaplay.buzz/stream/mal/${malId}/${episodeOverride ?? episode}/sub`,
+  };
+}
+
+/**
  * One AniList entry of a run — one cour — as `/api/anime-id` reports it.
  *
  * Three numberings meet in this object, because the three players disagree about
@@ -221,6 +250,16 @@ export function megaplayAnime(anilistId: number, episodeOverride?: number): Stre
 export interface AnimeChainEntry {
   anilistId: number;
   episodes: number;
+  /**
+   * This cour's MyAnimeList id, as AniList reports it (`Media.idMal`).
+   *
+   * Per cour, and that is the whole reason it is carried here rather than read
+   * from `/api/anime-id`: that route answers ani.zip's series-level mapping,
+   * one id for the entire run. megaplay's MAL form addresses exactly the entry
+   * its AniList form does, so handing it the first cour's id for an episode in
+   * the second would be the Tokyo Revengers bug again in a different id space.
+   */
+  malId?: number | null;
   /** The TVDB season this cour's episodes sit in, when they all sit in one. */
   tvdbSeason?: number;
   /** The TVDB episode number of this cour's first episode. */
@@ -233,6 +272,8 @@ export interface AnimePosition {
   anilistId: number;
   /** Its number within that entry. */
   episode: number;
+  /** That entry's MyAnimeList id, where AniList had one for it. */
+  malId?: number | null;
   /** Its TVDB season and episode, where ani.zip knew them. */
   tvdb?: { season: number; episode: number };
 }
@@ -284,6 +325,7 @@ export function resolveChainEpisode(chain: AnimeChainEntry[] | undefined, absolu
       return {
         anilistId: entry.anilistId,
         episode,
+        malId: entry.malId ?? null,
         // Only when ani.zip gave this cour a TVDB season. Without one the
         // TMDB-keyed players keep the season and episode the viewer chose,
         // which is right wherever TMDB and TVDB already agree — and they
@@ -300,16 +342,27 @@ export function resolveChainEpisode(chain: AnimeChainEntry[] | undefined, absolu
 }
 
 /**
- * Server lineup for anime: the three AniList-keyed sources lead, then vidlink as
- * the one general-catalogue fallback. Falls back to the standard lineup when the
+ * Server lineup for anime: the three AniList-keyed sources lead, then megaplay
+ * a second time under its MyAnimeList id, then vidlink as the one
+ * general-catalogue fallback. Falls back to the standard lineup when the
  * AniList id is unknown.
  *
  * The anime-native three go first because they are keyed by the AniList entry
  * and so address an anime episode exactly. The TMDB-keyed players are the ones
  * that go missing on anime — vidlink has no Tokyo Revengers past its first cour
  * under either numbering — so only one of them is kept here, and vidsrc-embed
- * and vidsrc.to are both left out. Four is also as many as the picker reads as
- * one row of pills on a phone.
+ * and vidsrc.to are both left out.
+ *
+ * The MAL slot sits fourth, behind both vidnest endpoints and ahead of vidlink.
+ * It reaches the same library the Main Player does, so it is worth less than an
+ * independent source when megaplay simply has no copy of a title — and worth
+ * more than vidlink when the only thing missing is megaplay's AniList mapping,
+ * which is the case it exists for.
+ *
+ * Five is what the picker holds. Measured at 375px rather than guessed: the row
+ * is 341px of usable width and the five pills ask for exactly 341, "Alternate"
+ * taking 74 and the rest 64 each. There is no slack left, so a sixth slot means
+ * shortening a name or letting the group scroll.
  *
  * Both dropped players are still reached by an anime title whose AniList id
  * never resolves, which falls through to STREAM_SERVERS with TMDB numbering.
@@ -325,13 +378,26 @@ export function resolveChainEpisode(chain: AnimeChainEntry[] | undefined, absolu
  * episode, so it already answers the number the viewer is on. Only a player
  * addressing a single cour needs the run re-counted for it.
  */
-export function getAnimeServers(anilistId: number | null, position?: AnimePosition): StreamServer[] {
+export function getAnimeServers(
+  anilistId: number | null,
+  position?: AnimePosition,
+  /** The show's MAL id from `/api/anime-id`, used only until the chain resolves one per cour. */
+  malId?: number | null,
+): StreamServer[] {
   if (!anilistId) return STREAM_SERVERS;
   const entry = position?.anilistId ?? anilistId;
+  // The cour's own MAL id where the chain resolved one, the show's otherwise —
+  // exactly the compromise `entry` makes on the line above. Keeping the two
+  // megaplay slots on the same footing means they are right together and wrong
+  // together, rather than disagreeing with each other about what is on screen.
+  const mal = position?.malId ?? malId ?? null;
   return [
     megaplayAnime(entry, position?.episode),
     vidnestAnimePahe(entry, position?.episode),
     vidnestAnime(entry, position?.episode),
+    // Dropped entirely rather than shown dead when AniList knew no MAL id for
+    // this entry: a pill that cannot address anything is worse than one fewer.
+    ...(mal ? [megaplayAnimeByMal(mal, position?.episode)] : []),
     atTvdbPosition({ ...vidLink, name: "Extra Player" }, position?.tvdb),
   ];
 }

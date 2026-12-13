@@ -390,15 +390,20 @@ export function WatchView({ id, type }: WatchViewProps) {
   // opened first its AniList id to the other, and that id now picks the player.
   const animeId = useQuery({
     queryKey: ["anime-id", type, id],
-    queryFn: async (): Promise<{ anilistId: number | null; chain?: AnimeChainEntry[] }> => {
+    queryFn: async (): Promise<{ anilistId: number | null; malId?: number | null; chain?: AnimeChainEntry[] }> => {
       const res = await fetch(`/api/anime-id/${id}?type=${type}`);
-      if (!res.ok) return { anilistId: null };
+      if (!res.ok) return { anilistId: null, malId: null };
       return res.json();
     },
     enabled: isAnime,
     staleTime: Infinity,
   });
   const anilistId = animeId.data?.anilistId ?? null;
+  // ani.zip's series-level MAL id — one for the whole run. It is the standby for
+  // the per-cour id the chain carries, and is only ever used where that one is
+  // missing, which is also where the AniList slot beside it is using the
+  // series-level AniList id for the same reason.
+  const malId = animeId.data?.malId ?? null;
 
   /**
    * Which AniList entry plays, and its own episode number.
@@ -673,8 +678,8 @@ export function WatchView({ id, type }: WatchViewProps) {
   // back to its own media type's lineup the way the embed route does, where
   // `getAnimeServers(null)` would instead put a third player under a film.
   const servers = useMemo<StreamServer[]>(
-    () => (anilistId ? getAnimeServers(anilistId, animeEpisode) : isTv ? STREAM_SERVERS : MOVIE_SERVERS),
-    [isTv, anilistId, animeEpisode],
+    () => (anilistId ? getAnimeServers(anilistId, animeEpisode, malId) : isTv ? STREAM_SERVERS : MOVIE_SERVERS),
+    [isTv, anilistId, animeEpisode, malId],
   );
   // A remembered provider need not be in this lineup at all — vidnest on a film,
   // vidsrc.to on the shorter movie lineup — and then the main player is what
@@ -1532,10 +1537,8 @@ function EpisodeList({
             <div className="min-w-0 flex-1 self-center">
               <div className="flex items-baseline justify-between gap-2">
                 <p className="min-w-0 flex-1 truncate text-[13px] font-semibold leading-tight text-white">
-                  <span className={cn("tabular-nums", active ? "text-white" : "text-muted")}>
-                    E{pad2(ep.episode_number)}
-                  </span>{" "}
-                  · {ep.name}
+                  <span className={cn("tabular-nums", active ? "text-white" : "text-muted")}>E{pad2(ep.episode_number)}</span> ·{" "}
+                  {ep.name}
                 </p>
                 {isFinale && (
                   <span className="shrink-0 rounded-full bg-white/10 px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-white/80">
