@@ -6,11 +6,22 @@ import { cn } from "@/lib/utils";
 import { isPartyConfigured, partyErrorMessage } from "@/lib/party/client";
 import { rememberHosting } from "@/lib/party/hosting";
 import { newRoomId, openRoom } from "@/lib/party/rooms";
-import type { PartyMedia } from "@/lib/party/types";
+import type { PartySubject } from "@/lib/party/types";
 import { usePartyIdentity } from "@/lib/party/identity";
 
 export interface StartWatchPartyProps {
-  media: PartyMedia;
+  /** A title or a fixture: this control opens a room on whatever is on screen. */
+  media: PartySubject;
+  /**
+   * The room will be watching a live broadcast, which changes what this control
+   * may promise.
+   *
+   * "Everyone stays in sync" is the pitch for a recording and a lie about a
+   * match: there is no position to hold anyone at, and a viewer who opens a room
+   * on that promise finds the panel immediately explaining the opposite. The
+   * offer has to match what the room then does.
+   */
+  live?: boolean;
   /** Called with the new room's id once it exists, to put `?party=` on the URL. */
   onStarted: (roomId: string) => void;
 }
@@ -36,7 +47,7 @@ const VISIBILITY = [
  * — this is a short pitch for a feature most people have not met yet, and it
  * stops being shown the moment a room is open.
  */
-export function StartWatchParty({ media, onStarted }: StartWatchPartyProps) {
+export function StartWatchParty({ media, onStarted, live = false }: StartWatchPartyProps) {
   const { name } = usePartyIdentity();
   const [busy, setBusy] = useState(false);
   const [isPublic, setIsPublic] = useState(true);
@@ -75,7 +86,7 @@ export function StartWatchParty({ media, onStarted }: StartWatchPartyProps) {
         <div className="min-w-0 flex-1">
           <p className="truncate text-[13px] font-semibold leading-tight">Watch together</p>
           <p className="hidden truncate text-[11px] leading-tight text-muted sm:block">
-            Everyone stays in sync, with chat beside the player.
+            {live ? "Chat and who's watching, beside the match." : "Everyone stays in sync, with chat beside the player."}
           </p>
         </div>
 

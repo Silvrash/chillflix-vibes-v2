@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, Clock, Copy, Link2, LogOut, RefreshCw, Send, Users } from "lucide-react";
+import { Check, Clock, Copy, Link2, LogOut, Radio, RefreshCw, Send, Users } from "lucide-react";
 import type { SyncState, WatchParty } from "@/lib/party/useWatchParty";
 import { cn } from "@/lib/utils";
 
@@ -24,7 +24,32 @@ export interface WatchPartyPanelProps {
   /** Move to `syncableServer`, landing at this second if it can be asked to. */
   onSwitchToSyncable: (at: number | null) => void;
   onLeave: () => void;
+  /**
+   * This room is watching a live broadcast.
+   *
+   * Changes what the panel is allowed to offer rather than just what it says.
+   * Every position control below — resync, the host's timestamp, the switch to
+   * a steerable provider — exists to close a gap that can be measured and
+   * crossed. On a live feed the gap is each viewer's own buffer, it cannot be
+   * measured from here and no provider will let the page cross it, so offering
+   * those controls would be offering to do something that cannot be done. They
+   * are not disabled, they are absent; a greyed-out button still advertises a
+   * capability. In their place is the chat hold, which addresses the thing
+   * viewers actually lose to buffer skew.
+   */
+  live?: boolean;
 }
+
+/**
+ * The delays the chat hold offers.
+ *
+ * Not a free-text field or a slider: the useful answers are coarse and a viewer
+ * picking one is guessing at how far ahead the room is, so the options are the
+ * orders of magnitude that buffer skew actually comes in. Forty-five seconds
+ * covers the worst case between two very different providers; past that, people
+ * are not watching the same match together in any meaningful sense.
+ */
+const CHAT_DELAYS = [0, 15, 30, 45] as const;
 
 /**
  * What a sync state means, said to the viewer rather than to the developer.
@@ -42,6 +67,10 @@ const STATE_COPY: Record<SyncState, { label: string; tone: "good" | "wait" | "wa
   "catching-up": { label: "Catching up…", tone: "wait" },
   unsteerable: { label: "This player can't auto-sync", tone: "warn" },
   "host-silent": { label: "Host's player isn't sharing a position", tone: "warn" },
+  // Deliberately not a warning. Nothing is wrong: a live broadcast has no
+  // position, so the room is doing everything it can do. Amber here would tell
+  // every viewer of every match that the feature is broken.
+  live: { label: "Watching live", tone: "good" },
   host: { label: "You're hosting", tone: "good" },
 };
 
@@ -77,10 +106,13 @@ export function WatchPartyPanel({
   syncableServer,
   onSwitchToSyncable,
   onLeave,
+  live = false,
 }: WatchPartyPanelProps) {
   // Neither kind of move: not a message, not a reload. All this viewer can do
   // on this source is scrub by eye — or leave it, which is the offer below.
-  const stuck = !canSteer && !canJump;
+  // Never true in live mode, where being unable to move is the normal state of
+  // affairs rather than a dead end to be escaped.
+  const stuck = !live && !canSteer && !canJump;
   const [copied, setCopied] = useState(false);
   const [draft, setDraft] = useState("");
   const [editingName, setEditingName] = useState(false);
@@ -167,7 +199,7 @@ export function WatchPartyPanel({
         </button>
       )}
 
-      {!isHost && (canSteer || canJump) && (
+      {!isHost && !live && (canSteer || canJump) && (
         <button
           type="button"
           onClick={party.resync}
@@ -184,7 +216,7 @@ export function WatchPartyPanel({
           of its own left the same sentence on screen twice over a number that
           is the only part anyone acts on. What is left is the timestamp and the
           one line saying what to do with it. */}
-      {!isHost && !canSteer && party.hostPosition !== null && (
+      {!isHost && !live && !canSteer && party.hostPosition !== null && (
         <div className="rounded-xl border border-white/10 bg-white/10 px-3 py-2">
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-2 text-xs font-semibold">
@@ -206,18 +238,69 @@ export function WatchPartyPanel({
       {/* The host's own problem, and the only one they can fix: nobody can
           follow a player that has never said where it is. Shown to them alone,
           because there is nothing a guest could do about it. */}
-      {isHost && !party.reporting && (
+      {isHost && !live && !party.reporting && (
         <p className="rounded-xl bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200/90">
           This player hasn&rsquo;t reported a position yet, so there is nothing for the room to follow. Press play — and if the
           badge stays like this, switch source: not every provider tells the page where it is.
         </p>
       )}
 
-      {party.state === "host-silent" && (
+      {!live && party.state === "host-silent" && (
         <p className="rounded-xl bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200/90">
           The host&rsquo;s player isn&rsquo;t telling the room where it is, so there is no position to follow. Only they can fix
           it, by switching source — worth saying so in the chat.
         </p>
+      )}
+
+      {/* Said once, plainly, and in neutral grey rather than amber: this is how
+          a live room works, not a problem with it. Without it the panel is a
+          watch party with its entire sync section missing and no explanation,
+          which reads as half-built. */}
+      {live && (
+        <div className="rounded-xl border border-white/10 bg-white/10 px-3 py-2">
+          <p className="flex items-center gap-2 text-xs font-semibold">
+            <Radio className="h-3.5 w-3.5 shrink-0" />
+            Nobody is behind here
+          </p>
+          <p className="mt-1 text-[11px] leading-snug text-muted">
+            Everyone is watching the same live feed, so there is no position to hold anyone at — your picture is just however far
+            your own stream is buffered, usually a few seconds to half a minute. Chat is the part that can get ahead of you.
+          </p>
+        </div>
+      )}
+
+      {/* The one real lever on a live feed. Offered to everyone including the
+          host, because the host is as spoilable as anyone — being the one who
+          opened the room says nothing about whose stream is fastest. */}
+      {live && (
+        <section>
+          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Hold chat back</h3>
+          <div
+            role="group"
+            aria-label="Delay incoming chat"
+            className="flex items-center gap-0.5 rounded-xl border border-white/10 bg-white/[0.04] p-0.5"
+          >
+            {CHAT_DELAYS.map((seconds) => (
+              <button
+                key={seconds}
+                type="button"
+                aria-pressed={party.chatDelay === seconds}
+                onClick={() => party.setChatDelay(seconds)}
+                className={cn(
+                  "flex-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors",
+                  party.chatDelay === seconds ? "bg-white text-black" : "text-muted hover:bg-white/10 hover:text-white",
+                )}
+              >
+                {seconds === 0 ? "Off" : `${seconds}s`}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1.5 text-[11px] leading-snug text-muted">
+            {party.chatDelay === 0
+              ? "Messages arrive as they are sent. Turn this on if the chat keeps spoiling goals before you see them."
+              : `Messages are held for ${party.chatDelay}s${party.heldMessages ? ` · ${party.heldMessages} waiting` : ""}.`}
+          </p>
+        </section>
       )}
 
       <section>
@@ -317,8 +400,9 @@ export function WatchPartyPanel({
 
       <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-muted">
         <Link2 className="mt-0.5 h-3 w-3 shrink-0" />
-        Anyone with this link can join. Everyone presses play themselves — the room keeps you at the same moment, it cannot start
-        your player for you.
+        {live
+          ? "Anyone with this link can join. Everyone presses play themselves, and everyone is at live — the room is here for the company, not to move anybody's picture."
+          : "Anyone with this link can join. Everyone presses play themselves — the room keeps you at the same moment, it cannot start your player for you."}
       </p>
     </aside>
   );

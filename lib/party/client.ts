@@ -74,6 +74,16 @@ export function partyErrorMessage(cause: unknown): string {
   if (typeof cause === "object" && cause !== null) {
     const { message, code, hint } = cause as { message?: unknown; code?: unknown; hint?: unknown };
     if (typeof message === "string" && message) {
+      // The one failure with a known cure, named because the error itself does
+      // not name it. Opening a room on a football match needs the columns added
+      // by supabase/watch-party-sports.sql, and a project that has only ever run
+      // the original watch-party.sql answers with PostgREST's schema-cache
+      // complaint — "Could not find the 'competition_code' column … (PGRST204)"
+      // — which is accurate and tells nobody what to do about it. Films and
+      // series are unaffected, so this is the first and only time it appears.
+      if (/fixture_id|competition_code/.test(message) || code === "PGRST204") {
+        return `${message} — run supabase/watch-party-sports.sql in your Supabase SQL editor to add the columns a match room needs.`;
+      }
       const suffix = [typeof code === "string" && code ? `(${code})` : "", typeof hint === "string" ? hint : ""]
         .filter(Boolean)
         .join(" ");

@@ -1,7 +1,7 @@
 "use client";
 
 import { partyClient } from "./client";
-import type { PartyMedia, PartyRoom } from "./types";
+import { isFixtureSubject, type PartyRoom, type PartySubject } from "./types";
 import type { MediaType } from "@/lib/tmdb/queries";
 
 const TABLE = "watch_rooms";
@@ -26,13 +26,24 @@ export function newRoomId(): string {
   return Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
 }
 
+/**
+ * One row of `watch_rooms`.
+ *
+ * `media_type` gained a third value and `tmdb_id` became nullable when football
+ * arrived — see supabase/watch-party-sports.sql, which the deployment's owner
+ * runs by hand. A deployment that has not run it yet still works for films and
+ * series: nothing below writes the new columns unless the room is a match, and
+ * a match room is the only thing the old schema would reject.
+ */
 interface RoomRow {
   id: string;
   host_name: string;
-  media_type: MediaType;
-  tmdb_id: number;
+  media_type: MediaType | "match";
+  tmdb_id: number | null;
   season: number | null;
   episode: number | null;
+  fixture_id: number | null;
+  competition_code: string | null;
   title: string;
   poster_path: string | null;
   is_public: boolean;
@@ -41,18 +52,62 @@ interface RoomRow {
 }
 
 function toRoom(row: RoomRow): PartyRoom {
-  return {
+  const shared = {
     id: row.id,
     hostName: row.host_name,
-    mediaType: row.media_type,
-    tmdbId: row.tmdb_id,
-    season: row.season,
-    episode: row.episode,
     title: row.title,
     posterPath: row.poster_path,
     isPublic: row.is_public,
     createdAt: row.created_at,
     lastActiveAt: row.last_active_at,
+  };
+
+  if (row.media_type === "match") {
+    return {
+      ...shared,
+      kind: "match",
+      // Zero rather than null: the row is only written by `openRoom` below,
+      // which always has a fixture, so a null here means somebody edited the
+      // table by hand. A room pointing at fixture 0 404s visibly instead of
+      // crashing the listing that drew it.
+      fixtureId: row.fixture_id ?? 0,
+      competitionCode: row.competition_code ?? "",
+    };
+  }
+
+  return {
+    ...shared,
+    kind: "title",
+    mediaType: row.media_type,
+    tmdbId: row.tmdb_id ?? 0,
+    season: row.season,
+    episode: row.episode,
+  };
+}
+
+/** The row fields that describe *what* a room is about, for insert and update alike. */
+function subjectColumns(subject: PartySubject): Record<string, unknown> {
+  if (isFixtureSubject(subject)) {
+    return {
+      media_type: "match",
+      tmdb_id: null,
+      season: null,
+      episode: null,
+      fixture_id: subject.fixtureId,
+      competition_code: subject.competitionCode,
+      title: subject.title,
+      poster_path: subject.posterPath ?? null,
+    };
+  }
+  return {
+    media_type: subject.mediaType,
+    tmdb_id: subject.tmdbId,
+    season: subject.season ?? null,
+    episode: subject.episode ?? null,
+    fixture_id: null,
+    competition_code: null,
+    title: subject.title,
+    poster_path: subject.posterPath ?? null,
   };
 }
 
@@ -77,19 +132,19 @@ export async function getRoom(id: string): Promise<PartyRoom | null> {
   return data ? toRoom(data as RoomRow) : null;
 }
 
-export async function openRoom(args: { id: string; hostName: string; isPublic: boolean; media: PartyMedia }): Promise<PartyRoom> {
+export async function openRoom(args: {
+  id: string;
+  hostName: string;
+  isPublic: boolean;
+  media: PartySubject;
+}): Promise<PartyRoom> {
   const { data, error } = await partyClient()
     .from(TABLE)
     .insert({
       id: args.id,
       host_name: args.hostName,
       is_public: args.isPublic,
-      media_type: args.media.mediaType,
-      tmdb_id: args.media.tmdbId,
-      season: args.media.season ?? null,
-      episode: args.media.episode ?? null,
-      title: args.media.title,
-      poster_path: args.media.posterPath ?? null,
+      ...subjectColumns(args.media),
     })
     .select()
     .single();
@@ -106,22 +161,31 @@ export async function openRoom(args: { id: string; hostName: string; isPublic: b
  * the wrong place. Failures are swallowed by the caller — a missed bump costs
  * the room nothing until four of them in a row.
  */
-export async function touchRoom(id: string, media?: PartyMedia): Promise<void> {
+export async function touchRoom(id: string, media?: PartySubject): Promise<void> {
   const patch: Record<string, unknown> = { last_active_at: new Date().toISOString() };
-  if (media) {
-    patch.media_type = media.mediaType;
-    patch.tmdb_id = media.tmdbId;
-    patch.season = media.season ?? null;
-    patch.episode = media.episode ?? null;
-    patch.title = media.title;
-    patch.poster_path = media.posterPath ?? null;
-  }
+  if (media) Object.assign(patch, subjectColumns(media));
   const { error } = await partyClient().from(TABLE).update(patch).eq("id", id);
   if (error) throw error;
 }
 
-/** The watch URL a room points at — what a listing card links to and what a guest follows. */
-export function roomWatchHref(room: Pick<PartyRoom, "id" | "mediaType" | "tmdbId" | "season" | "episode">): string {
+/**
+ * The watch URL a room points at — what a listing card links to and what a guest
+ * follows.
+ *
+ * Two shapes, because the two sections are two routes: a title is
+ * `/watch/[type]/[id]` with the episode in the query string, and a match is
+ * `/sports/[competition]/[fixture]`. Both carry `?party=` so that arriving by
+ * the link is the same thing as joining.
+ */
+export function roomWatchHref(room: PartyRoom): string {
+  if (room.kind === "match") {
+    // A room written before the competition code was stored, or by hand, still
+    // has to lead somewhere; "football" is a placeholder segment the fixture
+    // page ignores, since the fixture id alone identifies the match.
+    const code = room.competitionCode || "football";
+    return `/sports/${encodeURIComponent(code)}/${room.fixtureId}?party=${room.id}`;
+  }
+
   const params = new URLSearchParams();
   if (room.season != null) params.set("season", String(room.season));
   if (room.episode != null) params.set("episode", String(room.episode));

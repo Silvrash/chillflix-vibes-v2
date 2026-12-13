@@ -6,7 +6,7 @@ import { partyClient } from "./client";
 import { usePartyIdentity } from "./identity";
 import type { PlayerLink } from "./player-link";
 import { touchRoom } from "./rooms";
-import type { ChatMessage, HostState, PartyMedia, PartyMember } from "./types";
+import { isFixtureSubject, type ChatMessage, type HostState, type PartyMedia, type PartyMember, type PartySubject } from "./types";
 
 /** How far out of step before a guest is pulled back. Below this, leave it alone. */
 const DRIFT_LIMIT_S = 2.5;
@@ -28,16 +28,43 @@ export type SyncState =
   | "catching-up" // A correction was just sent; the player is seeking.
   | "unsteerable" // This provider ignores seek — the guest must scrub by hand.
   | "host-silent" // The host's provider reports no position, so there is nothing to follow.
+  | "live" // A live broadcast: there is no position, and that is not a fault.
   | "host"; // You are the one everyone else is following.
 
 export interface WatchPartyOptions {
   roomId: string | null;
   isHost: boolean;
   /** What this tab is playing, so the host can tell the room and a guest can be checked against it. */
-  media: PartyMedia;
+  media: PartySubject;
   player: PlayerLink;
-  /** Called when the host moves to another episode and this guest should follow. */
+  /**
+   * Called when the host moves to another episode and this guest should follow.
+   *
+   * Titles only, and typed that way rather than over the whole union: a match
+   * is one continuous thing with no next episode, so a fixture room has nowhere
+   * to be followed to. The hook simply never calls this with one.
+   */
   onFollow?: (media: PartyMedia) => void;
+  /**
+   * This room is watching a live broadcast, so there is nothing to synchronise.
+   *
+   * Everything about the sync protocol assumes a recording: a position both
+   * sides can name, and a seek that moves one of them to the other's. A live
+   * feed has neither. Each viewer's player is at "now" minus whatever its own
+   * buffer happens to be — commonly five to forty seconds, and different for
+   * everyone — and the number a player reports is a position inside its own
+   * stream timeline, not a point in the match. Comparing two of them produces a
+   * difference that means nothing, and seeking to one would move a viewer to a
+   * moment that does not exist in their stream.
+   *
+   * So live mode does not feed the loop nulls and let the panel call it a fault
+   * — that is what `host-silent` would do, and a host with no position is a real
+   * fault on a recording. It switches the loop off and says plainly that
+   * positions do not apply. What is left is presence and chat, which is most of
+   * what watching together is, plus the one lever that does exist: holding chat
+   * back so that whoever is ahead cannot spoil it. See `chatDelay`.
+   */
+  live?: boolean;
 }
 
 export interface WatchParty {
@@ -65,6 +92,25 @@ export interface WatchParty {
   say: (body: string) => void;
   /** Pull myself to the host's position now, for the button that offers it. */
   resync: () => void;
+  /**
+   * How long incoming chat is held before this viewer sees it, in seconds.
+   *
+   * The answer to buffer skew on a live feed, and the only honest one. Viewers
+   * cannot be moved level — no provider lets this page seek a live stream, and
+   * none of them accept a pause either — so the room cannot hold a person back.
+   * It can hold what they *say*, which is where the harm actually lands: being
+   * thirty seconds behind someone is fine until they type "GOAL" and the match
+   * is spoiled before the ball is struck on your screen.
+   *
+   * Set by each viewer rather than by the host, because only the person reading
+   * it can see whether chat is running ahead of their own picture. Zero by
+   * default: most of the value is in the option existing for the person who
+   * needs it, not in imposing a delay on a room that is in step.
+   */
+  chatDelay: number;
+  setChatDelay: (seconds: number) => void;
+  /** How many messages are waiting out their delay, so the panel can say so. */
+  heldMessages: number;
 }
 
 /**
@@ -87,12 +133,14 @@ export interface WatchParty {
  * Nothing is persisted. Position, chat and presence live for as long as the
  * channel does; the database row exists only so the room can be found.
  */
-export function useWatchParty({ roomId, isHost, media, player, onFollow }: WatchPartyOptions): WatchParty {
+export function useWatchParty({ roomId, isHost, media, player, onFollow, live = false }: WatchPartyOptions): WatchParty {
   const { id: myId, name, rename } = usePartyIdentity();
 
   const [ready, setReady] = useState(false);
   const [members, setMembers] = useState<PartyMember[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatDelay, setChatDelayState] = useState(0);
+  const [heldMessages, setHeldMessages] = useState(0);
   const [drift, setDrift] = useState<number | null>(null);
   const [hostPosition, setHostPosition] = useState<number | null>(null);
   const [catchingUp, setCatchingUp] = useState(false);
@@ -116,6 +164,15 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
   const lastSeekAt = useRef(0);
   /** Who the host has already greeted, so only genuine arrivals get an answer. */
   const knownMembers = useRef<Set<string>>(new Set());
+  /**
+   * Chat that has arrived but is waiting out this viewer's delay.
+   *
+   * A ref rather than state because the channel callback that fills it is
+   * installed once and must not be rebuilt every time the delay changes —
+   * rebuilding the subscription is what drops everyone's scrollback.
+   */
+  const heldChat = useRef<Array<{ message: ChatMessage; releaseAt: number }>>([]);
+  const chatDelayRef = useRef(0);
 
   // Read inside intervals and channel callbacks that must not be torn down and
   // rebuilt every time the episode or the player changes.
@@ -130,11 +187,25 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
     nameRef.current = name;
   });
 
-  const sameEpisode = (a: PartyMedia, b: PartyMedia) =>
-    a.mediaType === b.mediaType &&
-    a.tmdbId === b.tmdbId &&
-    (a.season ?? null) === (b.season ?? null) &&
-    (a.episode ?? null) === (b.episode ?? null);
+  /**
+   * Whether two subjects are the same thing to watch.
+   *
+   * Arms never match across the divide: a match is not an episode, so a room
+   * that somehow carried both would be told they differ and the guest would be
+   * sent to follow the host, which is the right answer for a mismatch that
+   * should not happen.
+   */
+  const sameSubject = (a: PartySubject, b: PartySubject) => {
+    if (isFixtureSubject(a) || isFixtureSubject(b)) {
+      return isFixtureSubject(a) && isFixtureSubject(b) && a.fixtureId === b.fixtureId;
+    }
+    return (
+      a.mediaType === b.mediaType &&
+      a.tmdbId === b.tmdbId &&
+      (a.season ?? null) === (b.season ?? null) &&
+      (a.episode ?? null) === (b.episode ?? null)
+    );
+  };
 
   /* ---- the channel ------------------------------------------------------ */
 
@@ -167,10 +238,25 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
         const state = payload as HostState;
         hostAt.current = { position: state.position, paused: state.paused, receivedAt: Date.now() };
         // The host changed episode: leave the sync alone and let the page move.
-        if (state.media && !sameEpisode(state.media, mediaRef.current)) followRef.current?.(state.media);
+        // Never for a fixture — there is no other episode of a football match to
+        // be moved to, so a mismatch there means the two tabs are on different
+        // matches entirely, which following cannot repair.
+        if (state.media && !sameSubject(state.media, mediaRef.current) && !isFixtureSubject(state.media)) {
+          followRef.current?.(state.media);
+        }
       })
       .on("broadcast", { event: "chat" }, ({ payload }) => {
-        setMessages((prev) => [...prev, payload as ChatMessage].slice(-CHAT_LIMIT));
+        const message = payload as ChatMessage;
+        // Held only when this viewer asked for a delay. The common case is no
+        // delay at all, and routing those through the buffer would put every
+        // line a second behind for no reason.
+        const delay = chatDelayRef.current;
+        if (delay <= 0) {
+          setMessages((prev) => [...prev, message].slice(-CHAT_LIMIT));
+          return;
+        }
+        heldChat.current.push({ message, releaseAt: Date.now() + delay * 1000 });
+        setHeldMessages(heldChat.current.length);
       })
       .subscribe((status) => {
         if (status !== "SUBSCRIBED") return;
@@ -214,6 +300,52 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
     if (!ready) return;
     void channelRef.current?.track({ name, isHost, playing: playerRef.current.isPlaying() });
   }, [name, ready, isHost]);
+
+  /* ---- the chat hold ----------------------------------------------------- */
+
+  /**
+   * Releases held chat once its delay has run out.
+   *
+   * A second's granularity, because the delay this implements is measured in
+   * tens of seconds and nobody can tell a message that is 31 seconds late from
+   * one that is 30. The interval only exists while something is actually being
+   * held, so a room with no delay set pays nothing for the feature.
+   */
+  useEffect(() => {
+    if (chatDelay <= 0) return;
+    const drain = () => {
+      const now = Date.now();
+      const due = heldChat.current.filter((entry) => entry.releaseAt <= now);
+      if (!due.length) return;
+      heldChat.current = heldChat.current.filter((entry) => entry.releaseAt > now);
+      setHeldMessages(heldChat.current.length);
+      setMessages((prev) => [...prev, ...due.map((entry) => entry.message)].slice(-CHAT_LIMIT));
+    };
+    const timer = window.setInterval(drain, 1000);
+    return () => window.clearInterval(timer);
+  }, [chatDelay]);
+
+  /**
+   * Changing the delay, and what happens to what is already waiting.
+   *
+   * Lowering it releases everything that the new delay has already covered,
+   * rather than leaving messages stranded behind a rule that no longer applies —
+   * including turning it off entirely, which has to flush the buffer or those
+   * lines would never appear at all. Raising it leaves the existing queue alone:
+   * those messages were timed against the delay in force when they arrived, and
+   * pushing them further out would re-delay a line the viewer was about to see.
+   */
+  const setChatDelay = useCallback((seconds: number) => {
+    const next = Math.max(0, Math.min(120, Math.round(seconds)));
+    chatDelayRef.current = next;
+    setChatDelayState(next);
+
+    if (next > 0) return;
+    const waiting = heldChat.current;
+    heldChat.current = [];
+    setHeldMessages(0);
+    if (waiting.length) setMessages((prev) => [...prev, ...waiting.map((entry) => entry.message)].slice(-CHAT_LIMIT));
+  }, []);
 
   /* ---- the host: broadcast, and keep the room listed --------------------- */
 
@@ -299,6 +431,12 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
 
   useEffect(() => {
     if (!ready || isHost) return;
+    // Nothing to compare on a live feed. Not "compare and find zero" — the
+    // numbers two live players report are positions in their own stream
+    // timelines and are not the same quantity, so a difference between them is
+    // not a drift. The loop is off, and `drift` and `hostPosition` stay null so
+    // that nothing downstream can render a figure that does not mean anything.
+    if (live) return;
 
     const compare = () => {
       const expected = expectedPosition();
@@ -334,7 +472,7 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
     const timer = window.setInterval(compare, SYNC_INTERVAL_MS);
     compare();
     return () => window.clearInterval(timer);
-  }, [ready, isHost, expectedPosition]);
+  }, [ready, isHost, live, expectedPosition]);
 
   /* ---- what the panel renders -------------------------------------------- */
 
@@ -345,13 +483,17 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
    * here: it only ever uses the cheap move.
    */
   const resync = useCallback(() => {
+    // Unreachable in live mode — the panel does not render the control — and
+    // guarded anyway, because a seek on a live stream is the one action here
+    // that could make a working picture worse.
+    if (live) return;
     const expected = expectedPosition();
     if (expected === null) return;
     const moved = playerRef.current.seek(expected) || playerRef.current.jump(expected);
     if (!moved) return;
     lastSeekAt.current = Date.now();
     setCatchingUp(true);
-  }, [expectedPosition]);
+  }, [live, expectedPosition]);
 
   const say = useCallback(
     (body: string) => {
@@ -368,6 +510,18 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
   const state: SyncState = useMemo(() => {
     if (!ready) return "connecting";
     if (isHost) return "host";
+    // Asked before "have they pressed play", because on a live feed that
+    // question often has no answer. The embed is whatever the deployment's owner
+    // configured, and a provider that posts no events at all is indistinguishable
+    // from one nobody has started — on a recording that ambiguity resolves itself
+    // the moment somebody presses play, but here it would leave every viewer of
+    // every match reading "Press play to join in" for the whole ninety minutes.
+    //
+    // So: where the player has never said anything, there is no evidence either
+    // way and the room does not accuse the viewer of not watching. Where it has
+    // reported at least once, `playing` means something and the honest answer is
+    // the same as anywhere else.
+    if (live) return reporting && !playing ? "waiting-for-play" : "live";
     if (!playing) return "waiting-for-play";
     // Asked before the steering question, because it outranks it: a player that
     // could be steered is no better off than one that cannot when there is
@@ -378,7 +532,22 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow }: Watch
     if (!player.canSteer) return "unsteerable";
     if (catchingUp) return "catching-up";
     return "synced";
-  }, [ready, isHost, playing, hostClock, player.canSteer, catchingUp]);
+  }, [ready, isHost, playing, live, reporting, hostClock, player.canSteer, catchingUp]);
 
-  return { ready, state, members, messages, drift, hostPosition, reporting, me: { id: myId, name }, rename, say, resync };
+  return {
+    ready,
+    state,
+    members,
+    messages,
+    drift,
+    hostPosition,
+    reporting,
+    me: { id: myId, name },
+    rename,
+    say,
+    resync,
+    chatDelay,
+    setChatDelay,
+    heldMessages,
+  };
 }
