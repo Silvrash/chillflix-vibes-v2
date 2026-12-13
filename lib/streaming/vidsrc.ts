@@ -311,16 +311,26 @@ export function absoluteEpisode(
  * confidently wrong episode. Declining instead leaves the TMDB episode in place,
  * which is where this started: visibly empty rather than quietly wrong.
  *
- * An entry with no announced episode count (0, for a run mid-broadcast) ends the
- * walk for the same reason: everything after it would be shifted by an unknown
- * amount.
+ * An entry with no announced episode count (0, for a cour mid-broadcast) ends
+ * the walk when anything follows it, for the same reason: every later entry
+ * would be shifted by an unknown amount. When it is the LAST entry there is
+ * nothing after it to be wrong about, so the episode is placed there and the
+ * remainder is its number. That case is not an edge — it is most of what people
+ * watch week to week. Black Clover season 2 is AniList 195604, RELEASING with
+ * no announced count, so every episode of the season this app could otherwise
+ * address was being declined and sent to a player keyed by TMDB instead.
+ *
+ * The remainder cannot be mistaken for an episode the cour does not have: the
+ * walk only reaches an entry once the earlier ones have declined the episode,
+ * so what is left over is at least 1, and TMDB listing the episode at all is
+ * what says it exists.
  */
 export function resolveChainEpisode(chain: AnimeChainEntry[] | undefined, absolute: number): AnimePosition | null {
   if (!chain?.length || absolute < 1) return null;
   let counted = 0;
-  for (const entry of chain) {
-    if (entry.episodes <= 0) return null;
-    if (absolute <= counted + entry.episodes) {
+  for (const [index, entry] of chain.entries()) {
+    if (entry.episodes <= 0 && index < chain.length - 1) return null;
+    if (entry.episodes <= 0 || absolute <= counted + entry.episodes) {
       const episode = absolute - counted;
       return {
         anilistId: entry.anilistId,
