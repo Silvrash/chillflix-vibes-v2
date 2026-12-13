@@ -4,21 +4,38 @@ import { AccountMenu } from "@/components/account";
 import { SearchTrigger } from "@/components/search";
 import { isPartyConfigured } from "@/lib/party/client";
 import { cn } from "@/lib/utils";
-import { Clapperboard, Download, Film, Home, Sparkles, Tv, Users } from "lucide-react";
+import { Clapperboard, Download, Film, Goal, Home, Sparkles, Tv, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-const LINKS = [
-  { href: "/", label: "Home", icon: Home },
-  { href: "/movies", label: "Movies", icon: Film },
-  { href: "/tv", label: "TV Shows", icon: Tv },
-  { href: "/anime", label: "Anime", icon: Sparkles },
-  // Only a destination when there is a Supabase project behind it. An entry
-  // that led to a page explaining it is switched off would be a tab that never
-  // does anything on most clones of this repo — see lib/party/client.ts.
-  ...(isPartyConfigured() ? [{ href: "/together", label: "Together", icon: Users }] : []),
-  { href: "/install", label: "Install", icon: Download },
-];
+/**
+ * Whether the football section exists, decided on the server.
+ *
+ * It cannot be decided here. `FOOTBALL_DATA_TOKEN` has no `NEXT_PUBLIC_`
+ * prefix — it is a credential and must not have one — so Next never
+ * substitutes it into the browser bundle and `process.env` reads it as
+ * undefined in this component. A gate written the way the Together tab's is
+ * would therefore hide the tab on every deployment, configured or not. The root
+ * layout reads the token server-side and passes the answer down instead.
+ */
+export interface NavbarProps {
+  sportsEnabled?: boolean;
+}
+
+function links(sportsEnabled: boolean) {
+  return [
+    { href: "/", label: "Home", icon: Home },
+    { href: "/movies", label: "Movies", icon: Film },
+    { href: "/tv", label: "TV Shows", icon: Tv },
+    { href: "/anime", label: "Anime", icon: Sparkles },
+    ...(sportsEnabled ? [{ href: "/sports", label: "Football", icon: Goal }] : []),
+    // Only a destination when there is a Supabase project behind it. An entry
+    // that led to a page explaining it is switched off would be a tab that never
+    // does anything on most clones of this repo — see lib/party/client.ts.
+    ...(isPartyConfigured() ? [{ href: "/together", label: "Together", icon: Users }] : []),
+    { href: "/install", label: "Install", icon: Download },
+  ];
+}
 
 /**
  * A floating glass pill rather than a full-width bar.
@@ -28,8 +45,9 @@ const LINKS = [
  * The blur is what keeps the labels legible while the poster behind them
  * changes.
  */
-export function Navbar() {
+export function Navbar({ sportsEnabled = false }: NavbarProps) {
   const pathname = usePathname();
+  const LINKS = links(sportsEnabled);
 
   // `/embed` is the chrome-less player the TV app loads: the page is the
   // player and nothing else.

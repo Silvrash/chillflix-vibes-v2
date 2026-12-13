@@ -5,6 +5,7 @@ import { Footer } from "@/components/layout/Footer";
 import { Navbar } from "@/components/layout/Navbar";
 import { PWARegister } from "@/components/PWARegister";
 import { TVMode } from "@/components/TVMode";
+import { isSportsConfigured } from "@/lib/sports/client";
 import { SITE_DESCRIPTION, SITE_NAME, SITE_OG_IMAGE, SITE_TAGLINE, SITE_URL } from "@/lib/seo";
 import { Providers } from "./providers";
 import "./globals.css";
@@ -77,7 +78,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="flex min-h-screen flex-col bg-background font-sans text-white antialiased">
         <NuqsAdapter>
           <Providers>
-            <Navbar />
+            {/* Read here, not in the navbar: the football token is a credential
+                with no NEXT_PUBLIC_ prefix, so only the server can see whether
+                there is one. See the note on NavbarProps. */}
+            <Navbar sportsEnabled={isSportsConfigured()} />
             <main className="flex-1">{children}</main>
             <Footer />
           </Providers>
