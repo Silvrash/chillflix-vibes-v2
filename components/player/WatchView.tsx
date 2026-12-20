@@ -15,6 +15,7 @@ import {
   type AnimeChainEntry,
   type StreamServer,
 } from "@/lib/streaming/vidsrc";
+import { useLivePlayerFallback } from "./useLivePlayerFallback";
 import { getTMDBImageUrl } from "@/lib/tmdb/images";
 import { ANIMATION_GENRE, isAnimeLanguage } from "@/lib/tmdb/anime";
 import {
@@ -51,7 +52,7 @@ import { createParser, parseAsString, useQueryState, useQueryStates } from "nuqs
 import { StartWatchParty } from "@/components/party/StartWatchParty";
 import { WatchPartyPanel } from "@/components/party/WatchPartyPanel";
 import { isHosting } from "@/lib/party/hosting";
-import { isReloadSeekableServer, isSeekableServer, usePlayerLink } from "@/lib/party/player-link";
+import { frameSandboxFor, isReloadSeekableServer, isSeekableServer, usePlayerLink } from "@/lib/party/player-link";
 import type { PartyMedia } from "@/lib/party/types";
 import { useWatchParty } from "@/lib/party/useWatchParty";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
@@ -776,6 +777,30 @@ export function WatchView({ id, type }: WatchViewProps) {
     [awaitingAnimeId, awaitingStoredPosition, isTv, server, id, season, episode, startAt],
   );
 
+  // The same URL for any other player in the lineup, so a candidate can be tried
+  // at exactly the address it would be switched to.
+  const linkFor = useCallback(
+    (candidate: StreamServer) =>
+      isTv
+        ? candidate.getEpisodeLink(id, season, episode, { autoplay: true, startAt })
+        : candidate.getMovieLink(id, { autoplay: true, startAt }),
+    [isTv, id, season, episode, startAt],
+  );
+
+  // Leave a player that is never going to play. `setChosenServer` rather than
+  // `selectServer`: this is not the viewer's choice and must not be written to
+  // their preference, or one title's dead player would follow them to the next.
+  useLivePlayerFallback({
+    frame,
+    servers,
+    server,
+    src,
+    // Only while this page is showing a player the viewer did not pick.
+    enabled: chosenServer === null,
+    linkFor,
+    onFallback: setChosenServer,
+  });
+
   const recs = (((isTv ? tvRecs.data : movieRecs.data)?.pages ?? []) as { results: (Movie | TVShow)[] }[]).flatMap(
     (page) => page.results,
   );
@@ -875,7 +900,13 @@ export function WatchView({ id, type }: WatchViewProps) {
           {/* On lg, the player + info sticks so the episode list scrolls with the
               page — a single page scrollbar instead of a nested second one. */}
           <div className={cn(isTv && "lg:sticky lg:top-20 lg:self-start")}>
-            <Player src={src} title={title} onBeforeEngage={releasePosition} onFrameChange={setFrame} />
+            <Player
+              src={src}
+              title={title}
+              onBeforeEngage={releasePosition}
+              onFrameChange={setFrame}
+              sandbox={frameSandboxFor(server.id)}
+            />
 
             {/* Both control groups are the same glass track so they read as one
                 row of transport controls; on a phone they stack full-width. */}

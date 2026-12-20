@@ -71,6 +71,68 @@ export function isReloadSeekableServer(id: string | null | undefined): boolean {
   return Boolean(id && RELOAD_SEEK_SERVERS.has(id));
 }
 
+/**
+ * Providers that announce themselves, and why silence only means something here.
+ *
+ * A frame that cannot play what it was asked for does not say so in any way the
+ * page can read. The error is rendered inside a cross-origin document, so
+ * `contentDocument` throws; `onload` fires for the error page exactly as it does
+ * for a player; and megaplay answers a working address, a dead one and a
+ * nonsense id with the same HTTP 200 and the same 3545 bytes, so there is
+ * nothing to tell apart server-side either.
+ *
+ * What can be seen is the opposite: a player that works starts talking. Six
+ * frames, each attributed by `contentWindow`, over 22 seconds:
+ *
+ *   megaplay, working address   163 messages, first at 132 ms (PLAYER_READY)
+ *   megaplay, dead address        0 messages
+ *   vidlink                      27 messages, first at 422 ms
+ *   vidsrc.to                     0 messages
+ *   vidsrc-embed.ru               0 messages
+ *   vidnest                       0 messages
+ *
+ * So the two below can be asked "are you alive?" and the other three cannot —
+ * they are silent whether or not they are playing. That asymmetry is the whole
+ * shape of `useLivePlayerFallback`: silence from a provider on this list is
+ * evidence, silence from one that is not on it is nothing at all, and no
+ * provider is ever hidden or demoted for failing to speak.
+ *
+ * Both of these announce before playback starts rather than as a consequence of
+ * it — megaplay's PLAYER_READY and vidlink's first event both arrive under half
+ * a second, long before anyone has pressed play — so a browser that blocks
+ * autoplay does not make a working player look dead.
+ */
+const ANNOUNCING_SERVERS = new Set(["megaplay", "megaplay-mal", "vidlink"]);
+
+export function isAnnouncingServer(id: string | null | undefined): boolean {
+  return Boolean(id && ANNOUNCING_SERVERS.has(id));
+}
+
+/**
+ * Providers measured to still work inside a sandboxed frame.
+ *
+ * Without `sandbox` a provider can navigate the top-level page, and they do:
+ * loading these players twice during this work took the whole tab to
+ * `skillspring.app`. `sandbox` without `allow-top-navigation` is the only thing
+ * that stops it — there is no narrower control for a cross-origin frame.
+ *
+ * It is applied per provider rather than to every frame because it is
+ * all-or-nothing and a wrong guess breaks playback outright. megaplay and
+ * vidlink were confirmed to behave identically sandboxed (163 and 27 messages,
+ * first at 132 ms and 422 ms, against 163 and 27 unsandboxed) and the tab stayed
+ * put. The three silent providers could not be confirmed either way: they emit
+ * nothing to compare, and a screenshot cannot separate "broken" from "waiting
+ * for a click" — the known-good control renders blank too until it is played.
+ * So they keep the frame they have always had rather than being changed on a
+ * guess. Moving one onto this list means measuring it, not assuming it.
+ */
+const SANDBOX_SAFE_SERVERS = new Set(["megaplay", "megaplay-mal", "vidlink"]);
+
+/** The `sandbox` attribute for this provider's frame, or undefined to leave it off. */
+export function frameSandboxFor(id: string | null | undefined): string | undefined {
+  return id && SANDBOX_SAFE_SERVERS.has(id) ? "allow-scripts allow-same-origin allow-presentation" : undefined;
+}
+
 /** Past this, a player that was reporting is treated as stopped rather than slow. */
 const SILENCE_MS = 4000;
 

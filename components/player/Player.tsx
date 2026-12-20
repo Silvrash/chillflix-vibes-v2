@@ -30,6 +30,15 @@ interface PlayerProps {
    * whenever the viewer switches player.
    */
   onFrameChange?: (frame: HTMLIFrameElement | null) => void;
+  /**
+   * The frame's `sandbox`, or undefined to leave the attribute off entirely.
+   *
+   * Decided per provider by `frameSandboxFor`, because without it a provider can
+   * navigate the whole page — two of them did during this work — and because
+   * sandboxing is all-or-nothing, so applying it to a provider not measured
+   * under it risks breaking playback to fix a nuisance.
+   */
+  sandbox?: string;
 }
 
 /**
@@ -71,7 +80,7 @@ interface PlayerProps {
  * None of this applies outside TV mode: with a pointer, a click already decides
  * what has focus and a click elsewhere takes it away again.
  */
-export function Player({ src, title, onBeforeEngage, onFrameChange }: PlayerProps) {
+export function Player({ src, title, onBeforeEngage, onFrameChange, sandbox }: PlayerProps) {
   // The frame is held in state rather than a ref because it comes and goes
   // under a box that stays: a new source is a new element (it is keyed on the
   // source), and the first source arrives into a box that has been standing
@@ -332,6 +341,7 @@ export function Player({ src, title, onBeforeEngage, onFrameChange }: PlayerProp
           tabIndex={tvMode ? -1 : undefined}
           className="absolute inset-0 h-full w-full border-0"
           allow="autoplay *; fullscreen *; picture-in-picture *; encrypted-media *"
+          sandbox={sandbox}
           referrerPolicy="origin"
         />
       )}
