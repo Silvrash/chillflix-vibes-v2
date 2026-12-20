@@ -60,7 +60,26 @@ const GRACE_MS = 10_000;
 /** How long a probe gets to answer before it is counted as unable to play this. */
 const PROBE_MS = 9_000;
 
-/** Probe frames are sandboxed for the reason `frameSandboxFor` gives: they would otherwise be five more chances to have the page navigated out from under the viewer. Every provider probed is on the list proven to tolerate it. */
+/**
+ * Probe frames are sandboxed; the frame the viewer watches is not.
+ *
+ * Providers can navigate the top-level page, and more than once during this
+ * work one took the whole tab to an unrelated site. A hidden probe is the worst
+ * version of that — the viewer is not even looking at it — and `sandbox`
+ * without `allow-top-navigation` is the only control a cross-origin frame has.
+ *
+ * It is not put on the real player because the players refuse to run under it:
+ * the frame comes up asking the viewer to turn the sandbox off instead of
+ * playing. That was missed at first because a sandboxed player still POSTS
+ * normally — it announces itself and then declines to play — so the message
+ * count said everything was fine while the picture was not. Worth remembering:
+ * on this page a provider talking is not the same as a provider playing.
+ *
+ * Which is exactly why a sandboxed probe is still a good probe. All it has to
+ * decide is whether this provider holds this episode at all, and under sandbox
+ * it still separates the two cleanly — the working address sent 163 messages,
+ * the dead one sent none. The frame we then switch to is unsandboxed and plays.
+ */
 const PROBE_SANDBOX = "allow-scripts allow-same-origin allow-presentation";
 
 /**

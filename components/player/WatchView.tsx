@@ -52,7 +52,7 @@ import { createParser, parseAsString, useQueryState, useQueryStates } from "nuqs
 import { StartWatchParty } from "@/components/party/StartWatchParty";
 import { WatchPartyPanel } from "@/components/party/WatchPartyPanel";
 import { isHosting } from "@/lib/party/hosting";
-import { frameSandboxFor, isReloadSeekableServer, isSeekableServer, usePlayerLink } from "@/lib/party/player-link";
+import { isReloadSeekableServer, isSeekableServer, usePlayerLink } from "@/lib/party/player-link";
 import type { PartyMedia } from "@/lib/party/types";
 import { useWatchParty } from "@/lib/party/useWatchParty";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
@@ -900,13 +900,7 @@ export function WatchView({ id, type }: WatchViewProps) {
           {/* On lg, the player + info sticks so the episode list scrolls with the
               page — a single page scrollbar instead of a nested second one. */}
           <div className={cn(isTv && "lg:sticky lg:top-20 lg:self-start")}>
-            <Player
-              src={src}
-              title={title}
-              onBeforeEngage={releasePosition}
-              onFrameChange={setFrame}
-              sandbox={frameSandboxFor(server.id)}
-            />
+            <Player src={src} title={title} onBeforeEngage={releasePosition} onFrameChange={setFrame} />
 
             {/* Both control groups are the same glass track so they read as one
                 row of transport controls; on a phone they stack full-width. */}

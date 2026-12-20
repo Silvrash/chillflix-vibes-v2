@@ -108,31 +108,6 @@ export function isAnnouncingServer(id: string | null | undefined): boolean {
   return Boolean(id && ANNOUNCING_SERVERS.has(id));
 }
 
-/**
- * Providers measured to still work inside a sandboxed frame.
- *
- * Without `sandbox` a provider can navigate the top-level page, and they do:
- * loading these players twice during this work took the whole tab to
- * `skillspring.app`. `sandbox` without `allow-top-navigation` is the only thing
- * that stops it — there is no narrower control for a cross-origin frame.
- *
- * It is applied per provider rather than to every frame because it is
- * all-or-nothing and a wrong guess breaks playback outright. megaplay and
- * vidlink were confirmed to behave identically sandboxed (163 and 27 messages,
- * first at 132 ms and 422 ms, against 163 and 27 unsandboxed) and the tab stayed
- * put. The three silent providers could not be confirmed either way: they emit
- * nothing to compare, and a screenshot cannot separate "broken" from "waiting
- * for a click" — the known-good control renders blank too until it is played.
- * So they keep the frame they have always had rather than being changed on a
- * guess. Moving one onto this list means measuring it, not assuming it.
- */
-const SANDBOX_SAFE_SERVERS = new Set(["megaplay", "megaplay-mal", "vidlink"]);
-
-/** The `sandbox` attribute for this provider's frame, or undefined to leave it off. */
-export function frameSandboxFor(id: string | null | undefined): string | undefined {
-  return id && SANDBOX_SAFE_SERVERS.has(id) ? "allow-scripts allow-same-origin allow-presentation" : undefined;
-}
-
 /** Past this, a player that was reporting is treated as stopped rather than slow. */
 const SILENCE_MS = 4000;
 
