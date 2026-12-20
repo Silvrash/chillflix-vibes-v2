@@ -50,7 +50,11 @@ export interface StreamServer {
    * Mac app's `Data/Catalogue.swift`; they are a wire format between the three.
    */
   id: string;
-  /** What the viewer sees: the slot, not the provider behind it. */
+  /**
+   * What the viewer sees. Assigned by `numberLineup` from the entry's position
+   * once a lineup is assembled, so a provider literal leaves it empty: the name
+   * describes the slot and a provider does not know which slot it will be in.
+   */
   name: string;
   /**
    * Set where this provider numbers an anime's seasons TVDB's way rather than
@@ -103,14 +107,14 @@ function vidlinkOpts(opts?: StreamOptions) {
 
 export const vidLink: StreamServer = {
   id: "vidlink",
-  name: "Main Player",
+  name: "",
   getMovieLink: (tmdbId, opts) => `https://vidlink.pro/movie/${tmdbId}?${vidlinkOpts(opts)}`,
   getEpisodeLink: (tmdbId, season, episode, opts) => `https://vidlink.pro/tv/${tmdbId}/${season}/${episode}?${vidlinkOpts(opts)}`,
 };
 
 export const vidSrcMe: StreamServer = {
   id: "vidsrc-embed",
-  name: "Alternate Player",
+  name: "",
   tvdbSeasons: true,
   getMovieLink: (tmdbId) => `https://vidsrc-embed.ru/embed/movie?tmdb=${tmdbId}&ds_lang=${LANGUAGE}`,
   getEpisodeLink: (tmdbId, season, episode) =>
@@ -119,17 +123,40 @@ export const vidSrcMe: StreamServer = {
 
 export const vidSrcTo: StreamServer = {
   id: "vidsrc-to",
-  name: "Backup Player",
+  name: "",
   tvdbSeasons: true,
   getMovieLink: (tmdbId) => `https://vidsrc.to/embed/movie/${tmdbId}?ds_lang=${LANGUAGE}`,
   getEpisodeLink: (tmdbId, season, episode) => `https://vidsrc.to/embed/tv/${tmdbId}/${season}/${episode}?ds_lang=${LANGUAGE}`,
 };
 
-export const STREAM_SERVERS: StreamServer[] = [vidLink, vidSrcMe, vidSrcTo];
+/**
+ * What the pills are called: Player I, Player II, and so on down the lineup.
+ *
+ * The name is assigned by position when a lineup is assembled, never stored on
+ * a provider, because it describes a slot and not a source. "Main" and "Spare"
+ * were a claim about quality that the page cannot actually make — which player
+ * is best depends entirely on the title in front of the viewer, and the one
+ * called Spare is the only one that works for a good many of them. A numeral
+ * says the one true thing: this is the order they will be tried in.
+ *
+ * It also means `getAnimeServers` can reorder freely without renaming anything.
+ *
+ * Note it does NOT hide which providers this app uses, and nothing here could:
+ * the frame's `src` is the provider's URL, visible to anyone who opens the
+ * developer tools or watches the network tab. This is a naming change, not a
+ * concealment one.
+ */
+const NUMERALS = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
+
+export function numberLineup(servers: StreamServer[]): StreamServer[] {
+  return servers.map((server, index) => ({ ...server, name: `Player ${NUMERALS[index] ?? index + 1}` }));
+}
+
+export const STREAM_SERVERS: StreamServer[] = numberLineup([vidLink, vidSrcMe, vidSrcTo]);
 
 // Movies use the two most reliable players only (vidsrc.to is dropped here).
 // vidlink leads: it carries the widest film catalogue of the three.
-export const MOVIE_SERVERS: StreamServer[] = [vidLink, vidSrcMe];
+export const MOVIE_SERVERS: StreamServer[] = numberLineup([vidLink, vidSrcMe]);
 
 /**
  * vidnest's two anime endpoints, which take the same arguments and differ only
@@ -146,17 +173,11 @@ export const MOVIE_SERVERS: StreamServer[] = [vidLink, vidSrcMe];
  * episode is passed through, which is correct for the single-cour shows that
  * are the common case and is what every caller did before the override existed.
  */
-function vidnestAnimeSource(
-  id: string,
-  name: string,
-  path: "anime" | "animepahe",
-  anilistId: number,
-  episodeOverride?: number,
-): StreamServer {
+function vidnestAnimeSource(id: string, path: "anime" | "animepahe", anilistId: number, episodeOverride?: number): StreamServer {
   const at = (episode: number | string) => `https://vidnest.fun/${path}/${anilistId}/${episode}/sub`;
   return {
     id,
-    name,
+    name: "",
     getMovieLink: () => at(1),
     getEpisodeLink: (_tmdbId, _season, episode) => at(episodeOverride ?? episode),
   };
@@ -164,12 +185,12 @@ function vidnestAnimeSource(
 
 /** vidnest's aggregated anime sources, behind megaplay and animepahe. */
 export function vidnestAnime(anilistId: number, episodeOverride?: number): StreamServer {
-  return vidnestAnimeSource("vidnest", "Backup Player", "anime", anilistId, episodeOverride);
+  return vidnestAnimeSource("vidnest", "anime", anilistId, episodeOverride);
 }
 
 /** vidnest's animepahe sources, the second of the three anime-native slots. */
 export function vidnestAnimePahe(anilistId: number, episodeOverride?: number): StreamServer {
-  return vidnestAnimeSource("animepahe", "Alternate Player", "animepahe", anilistId, episodeOverride);
+  return vidnestAnimeSource("animepahe", "animepahe", anilistId, episodeOverride);
 }
 
 /**
@@ -191,13 +212,13 @@ export function vidnestAnimePahe(anilistId: number, episodeOverride?: number): S
  * are what catch the titles it has not mapped.
  *
  * It usually leads the lineup, but not always — `getAnimeServers` decides, and
- * hands the leader the name, because the pill a viewer reaches for first should
- * be called the main one whichever address is behind it.
+ * whichever address leads is simply Player I, because `numberLineup` names by
+ * position and no provider carries a name of its own.
  */
-export function megaplayAnime(anilistId: number, episodeOverride?: number, name = "Main Player"): StreamServer {
+export function megaplayAnime(anilistId: number, episodeOverride?: number): StreamServer {
   return {
     id: "megaplay",
-    name,
+    name: "",
     getMovieLink: () => `https://megaplay.buzz/stream/ani/${anilistId}/1/sub`,
     getEpisodeLink: (_tmdbId, _season, episode) =>
       `https://megaplay.buzz/stream/ani/${anilistId}/${episodeOverride ?? episode}/sub`,
@@ -225,10 +246,10 @@ export function megaplayAnime(anilistId: number, episodeOverride?: number, name 
  * the "can't find the file" page the three real forms share when they are
  * fetched outside an iframe.
  */
-export function megaplayAnimeByMal(malId: number, episodeOverride?: number, name = "Spare Player"): StreamServer {
+export function megaplayAnimeByMal(malId: number, episodeOverride?: number): StreamServer {
   return {
     id: "megaplay-mal",
-    name,
+    name: "",
     getMovieLink: () => `https://megaplay.buzz/stream/mal/${malId}/1/sub`,
     getEpisodeLink: (_tmdbId, _season, episode) => `https://megaplay.buzz/stream/mal/${malId}/${episodeOverride ?? episode}/sub`,
   };
@@ -483,18 +504,18 @@ export function getAnimeServers(
    * exactly the thing megaplay indexes by, and the order it already had stands.
    */
   const preferMal = unmapped && Boolean(mal);
-  const byAniList = megaplayAnime(entry, position?.episode, preferMal ? "Spare Player" : "Main Player");
+  const byAniList = megaplayAnime(entry, position?.episode);
   // Dropped entirely rather than shown dead when AniList knew no MAL id for
   // this entry: a pill that cannot address anything is worse than one fewer.
-  const byMal = mal ? megaplayAnimeByMal(mal, position?.episode, preferMal ? "Main Player" : "Spare Player") : null;
+  const byMal = mal ? megaplayAnimeByMal(mal, position?.episode) : null;
 
-  return [
+  return numberLineup([
     preferMal && byMal ? byMal : byAniList,
     vidnestAnimePahe(entry, position?.episode),
     vidnestAnime(entry, position?.episode),
     ...(byMal ? [preferMal ? byAniList : byMal] : []),
-    atTvdbPosition({ ...vidLink, name: "Extra Player" }, position?.tvdb),
-  ];
+    atTvdbPosition(vidLink, position?.tvdb),
+  ]);
 }
 
 /**

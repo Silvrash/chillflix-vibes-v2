@@ -137,20 +137,6 @@ function useStoredValuePerView<T>(read: () => T | undefined, view: string): T | 
   return useSyncExternalStore(subscribeToNothing, getSnapshot, readNothing);
 }
 
-/**
- * One reading for the life of the page — a seed, not a feed.
- *
- * The player preference has no view to be re-read for: it is session state and
- * not a fact about the URL, so nothing that happens on this page makes an older
- * answer the right one. Its single global key makes a re-read worse still —
- * it would adopt whatever any other tab last picked, at whichever unrelated
- * render came next, with nothing on screen to explain why the film just
- * restarted on a different provider.
- */
-function useStoredValueOnce<T>(read: () => T | undefined): T | undefined {
-  return useStoredValuePerView(read, "session");
-}
-
 /** The same two answers as above, asked as a question: is there storage yet? */
 const readTrue = () => true;
 const readFalse = () => false;
@@ -255,11 +241,19 @@ export function WatchView({ id, type }: WatchViewProps) {
   // are pressed. Switching players is the only answer a viewer has to a
   // provider that won't play, and a television is exactly where they need it.
   //
-  // Both halves name a provider rather than a slot, so a preference made on a
-  // film still means something on an anime title, where the lineup leads with a
-  // different provider entirely — under slot ids the two led with "the first
-  // one" and could not be told apart.
-  const rememberedServer = useStoredValueOnce(getPreferredServer);
+  // Both halves name a provider rather than a slot, because what leads a lineup
+  // differs between lineups and now moves within one (see `getAnimeServers`) —
+  // under slot ids every lineup led with "the first one" and they could not be
+  // told apart.
+  //
+  // Per title, and re-read when the title changes: the note is "this show plays
+  // on that provider", which is worth nothing on a different show and was
+  // actively harmful as one global answer. `useStoredValuePerView` keyed on the
+  // title is what makes a client-side move to another title ask the question
+  // again; renders in between are still not new readings, so another tab cannot
+  // move this one mid-episode.
+  const readRememberedServer = useCallback(() => getPreferredServer(type, id), [type, id]);
+  const rememberedServer = useStoredValuePerView(readRememberedServer, `${type}-${id}-player`);
   const [chosenServer, setChosenServer] = useState<string | null>(null);
 
   // The write path for a move: an episode picked, a season switched, prev/next,
@@ -285,10 +279,13 @@ export function WatchView({ id, type }: WatchViewProps) {
 
   // The switch happens in memory; the write is only so the next title opens on
   // the same player, and nothing here waits on it or reads it back.
-  const selectServer = useCallback((id: string) => {
-    setChosenServer(id);
-    setPreferredServer(id);
-  }, []);
+  const selectServer = useCallback(
+    (serverId: string) => {
+      setChosenServer(serverId);
+      setPreferredServer(type, id, serverId);
+    },
+    [type, id],
+  );
 
   const movie = useQuery(getMovieDetailsQuery({ enabled: !isTv, variables: { movie_id: id } }));
   const tv = useQuery(getTVDetailsQuery({ enabled: isTv, variables: { tv_id: id } }));
@@ -1085,9 +1082,9 @@ function ServerTabs({ servers, value, onChange }: { servers: StreamServer[]; val
   );
 }
 
-/** Beside its siblings, "Main Player" is carried by "Main" — every name ends in the same word. */
+/** Beside its siblings, "Player II" is carried by "II" — every name starts with the same word. */
 function shortServerName(name: string) {
-  return name.replace(/\s+player$/i, "");
+  return name.replace(/^player\s+/i, "");
 }
 
 /**

@@ -29,9 +29,22 @@ import type { StreamServer } from "@/lib/streaming/vidsrc";
  *  - Nothing is ever hidden, removed or reordered. Every pill stays where it
  *    was; this only changes which one is selected, and only after the selected
  *    one has had its chance.
- *  - It will not move to a player on hope. The replacement has to announce
- *    itself from a probe frame first, so a switch is always from one that has
- *    said nothing to one that has spoken — never between two unknowns.
+ *  - It prefers a replacement that has proved itself: the candidates that can
+ *    announce are probed first, and one that answers wins. Where none can, it
+ *    moves to the next player in the lineup anyway. That is not a guess about
+ *    the replacement, it is a fact about the current one: it announces, it did
+ *    not, so it is dead, and an unknown player beats a known-dead one.
+ *
+ * What it does NOT cover is worth being plain about, because it is most of the
+ * catalogue. Only megaplay can be asked this question, and megaplay is only in
+ * the anime lineup. Films and non-anime series are led by vidlink, which talks
+ * identically whether or not it can play — so for
+ * /watch/tv/74387?season=2&episode=4, a Final Space episode vidlink loads and
+ * then fails on, this does nothing at all. It cannot: nothing in that lineup
+ * can be asked, and stepping a viewer off a vidlink player that is working
+ * perfectly well would be worse than leaving the broken one in place.
+ *  - It moves at most once, and never from a player that has not proven itself
+ *    dead. A silent provider cannot prove that, so landing on one ends it.
  *  - It never overrules a choice. It acts only while the selection is the one
  *    the page made for the viewer — the lineup's first pill, or the provider
  *    they preferred last time, which is a standing preference and not a
@@ -112,9 +125,11 @@ function readsAsAlive(raw: unknown): boolean {
   if (d.event === "PLAYER_READY" || d.event === "PIP_STATE") return true;
   if (typeof d.megaCommand === "string") return true;
 
-  // vidlink.
-  if (d.type === "PLAYER_EVENT" || d.type === "MEDIA_DATA") return true;
-
+  // vidlink's `sr` and `MEDIA_DATA` are deliberately absent. It sends both in
+  // identical numbers whether or not it can play the episode — see
+  // `isAnnouncingServer` — so reading them as life would be reading noise. It
+  // never reaches here anyway, since it is not an announcing provider, but the
+  // omission is the point and not an oversight.
   return false;
 }
 
@@ -187,12 +202,23 @@ export function useLivePlayerFallback({ frame, servers, server, src, enabled, li
       setTimeout(() => {
         if (alive || stopped) return;
 
+        // The chosen player announces and has not, so it is dead. From here
+        // something has to change; the only question left is to what.
+        const lineup = latest.current.servers;
+
+        // The next pill along, wrapping, which is where this lands when nothing
+        // can be verified. Taken now because `cleanUp` empties what it reads.
+        const after = lineup.findIndex((candidate) => candidate.id === server.id);
+        const next = after === -1 ? null : (lineup[(after + 1) % lineup.length] ?? null);
+        const stepOn = () => {
+          cleanUp();
+          if (next && next.id !== server.id) latest.current.onFallback(next.id);
+        };
+
         // Every other announcing provider, in the lineup's own order, so a
-        // fallback still respects which of them this app prefers.
-        const candidates = latest.current.servers.filter(
-          (candidate) => candidate.id !== server.id && isAnnouncingServer(candidate.id),
-        );
-        if (!candidates.length) return cleanUp();
+        // verified fallback still respects which of them this app prefers.
+        const candidates = lineup.filter((candidate) => candidate.id !== server.id && isAnnouncingServer(candidate.id));
+        if (!candidates.length) return stepOn();
 
         for (const candidate of candidates) {
           const probe = document.createElement("iframe");
@@ -217,10 +243,9 @@ export function useLivePlayerFallback({ frame, servers, server, src, enabled, li
           document.body.appendChild(probe);
         }
 
-        // Nobody answered: leave the viewer exactly where they were. A lineup
-        // where nothing announces is one this cannot help with, and moving them
-        // on a guess would be worse than the dead frame they can already see.
-        timers.push(setTimeout(cleanUp, PROBE_MS));
+        // Nobody answered. The dead player is still dead, so move along the
+        // lineup rather than leaving the viewer sitting on it.
+        timers.push(setTimeout(stepOn, PROBE_MS));
       }, GRACE_MS),
     );
 

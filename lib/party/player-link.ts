@@ -81,28 +81,43 @@ export function isReloadSeekableServer(id: string | null | undefined): boolean {
  * nonsense id with the same HTTP 200 and the same 3545 bytes, so there is
  * nothing to tell apart server-side either.
  *
- * What can be seen is the opposite: a player that works starts talking. Six
- * frames, each attributed by `contentWindow`, over 22 seconds:
+ * What can be seen is the opposite, and only for megaplay. Frames attributed by
+ * `contentWindow`, over 22 seconds:
  *
  *   megaplay, working address   163 messages, first at 132 ms (PLAYER_READY)
  *   megaplay, dead address        0 messages
- *   vidlink                      27 messages, first at 422 ms
  *   vidsrc.to                     0 messages
  *   vidsrc-embed.ru               0 messages
  *   vidnest                       0 messages
  *
- * So the two below can be asked "are you alive?" and the other three cannot —
- * they are silent whether or not they are playing. That asymmetry is the whole
- * shape of `useLivePlayerFallback`: silence from a provider on this list is
- * evidence, silence from one that is not on it is nothing at all, and no
- * provider is ever hidden or demoted for failing to speak.
+ * megaplay qualifies because its two outcomes are different documents: an
+ * address it can serve boots a player that says so, and one it cannot serves a
+ * static error page with no player on it to speak. The other three are silent
+ * either way, so silence from them means nothing.
  *
- * Both of these announce before playback starts rather than as a consequence of
- * it — megaplay's PLAYER_READY and vidlink's first event both arrive under half
- * a second, long before anyone has pressed play — so a browser that blocks
- * autoplay does not make a working player look dead.
+ * vidlink is NOT here, and the reason is worth keeping, because it looks like it
+ * should be. It talks plenty — but it talks identically whether or not it can
+ * play what it was asked for. Side by side, a Final Space episode it cannot play
+ * against a film it can:
+ *
+ *   /tv/74387/2/4   20x {"type":"sr"}   10x MEDIA_DATA
+ *   /movie/550      20x {"type":"sr"}   11x MEDIA_DATA
+ *
+ * Indistinguishable. And the MEDIA_DATA payload is no help either: BOTH frames
+ * reported `"title":"Fight Club"`, because that message is vidlink's saved watch
+ * history rather than a statement about what is loaded. vidlink serves a real
+ * working player and fails afterwards, on the media — which is what the viewer
+ * sees as "Error Code: 224003". A player booting is not a player playing, and
+ * only megaplay makes the two the same question.
+ *
+ * So silence from a provider on this list is evidence; everything else is not
+ * judged at all. No provider is ever hidden or demoted for failing to speak.
+ *
+ * megaplay announces before playback rather than as a consequence of it —
+ * PLAYER_READY arrives in about 130 ms, long before anyone presses play — so a
+ * browser that blocks autoplay does not make a working player look dead.
  */
-const ANNOUNCING_SERVERS = new Set(["megaplay", "megaplay-mal", "vidlink"]);
+const ANNOUNCING_SERVERS = new Set(["megaplay", "megaplay-mal"]);
 
 export function isAnnouncingServer(id: string | null | undefined): boolean {
   return Boolean(id && ANNOUNCING_SERVERS.has(id));

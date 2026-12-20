@@ -119,24 +119,96 @@ export function setLastWatched(type: MediaType | string, id: string | number, se
 }
 
 /**
- * Remembers the player the user last picked, so it's preselected on the next
- * title. Stored globally, and by provider id rather than by position: a
- * position meant "whatever leads the lineup here", which is a different
- * provider on an anime title than on anything else, so carrying one between the
- * two silently changed what it asked for. The caller resolves the id against
- * the lineup in front of it (`serverIndexById`), and one that isn't in it falls
+ * Remembers the player the viewer picked FOR ONE TITLE, for 28 days.
+ *
+ * It used to be a single global key, which quietly made one title's answer
+ * every title's question. Picking the Backup Player because one show's main
+ * provider was broken moved every other show onto Backup too, including the
+ * ones whose main player was fine — and because the lineups differ, an id that
+ * named a sensible provider on an anime title could land anywhere on a film.
+ * The thing a viewer actually learns is "this show plays on that one", which is
+ * per title, so that is what is kept now.
+ *
+ * Still by provider id rather than by position in the lineup: a position means
+ * "whatever leads here", and what leads differs between lineups and now moves
+ * within one (see `getAnimeServers`). The caller resolves the id against the
+ * lineup in front of it (`serverIndexById`), and one that is not in it falls
  * back to the main player.
+ *
+ * 28 days because this is a note about which provider currently holds a title,
+ * not a preference about how the viewer likes to watch. Provider coverage
+ * changes under us — a mapping is added, a library is reshuffled — so an answer
+ * that is a month old has stopped being evidence, and keeping it forever would
+ * pin someone to a workaround for a problem that had since been fixed.
  *
  * Remembering only: which player is playing right now is the watch page's own
  * state, because this can silently fail and a viewer whose provider is broken
  * still has to be able to switch.
+ *
+ * SCHEMA_VERSION is deliberately NOT bumped for this. Bumping clears the whole
+ * store, which would take every resume position with it, and there is nothing
+ * here to protect against: the old value lived under a key nothing reads any
+ * more, and the new values live under keys that have never existed, so no old
+ * data can be read as new. The orphan is swept below instead.
  */
-const PREFERRED_SERVER_KEY = "preferred-player";
+const LEGACY_PREFERRED_SERVER_KEY = "preferred-player";
+const PLAYER_KEY_SUFFIX = "-player";
+const PLAYER_TTL_MS = 28 * 24 * 60 * 60 * 1000;
 
-export function getPreferredServer(): string | undefined {
-  return read(PREFERRED_SERVER_KEY);
+function playerKey(type: MediaType | string, id: string | number) {
+  return `${type}-${id}${PLAYER_KEY_SUFFIX}`;
 }
 
-export function setPreferredServer(id: string) {
-  write(PREFERRED_SERVER_KEY, id);
+/** `{ id, at }`, or undefined if absent, unreadable or past its 28 days. */
+function readPlayerEntry(raw: string | undefined, now: number): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as { id?: unknown; at?: unknown };
+    if (typeof parsed.id !== "string" || typeof parsed.at !== "number") return undefined;
+    return now - parsed.at > PLAYER_TTL_MS ? undefined : parsed.id;
+  } catch {
+    return undefined;
+  }
+}
+
+export function getPreferredServer(type: MediaType | string, id: string | number): string | undefined {
+  // Expired entries are reported absent but not deleted here: this runs during
+  // render, where writing to storage would be a side effect in the middle of
+  // one. `sweep` reclaims them on the next write instead.
+  return readPlayerEntry(read(playerKey(type, id)), Date.now());
+}
+
+export function setPreferredServer(type: MediaType | string, id: string | number, serverId: string) {
+  write(playerKey(type, id), JSON.stringify({ id: serverId, at: Date.now() }));
+  sweepExpiredPlayers();
+}
+
+/**
+ * Drops every player note that has outlived its 28 days, and the old global key.
+ *
+ * Per-title keys are the one thing here that grows with how much someone
+ * watches, so unlike the resume positions beside them they are swept. It runs
+ * on write, which only happens when a viewer picks a player — rare, and already
+ * a moment where touching storage is expected. Keys are collected before any
+ * are removed, because removing during the walk shifts the indices under it.
+ */
+function sweepExpiredPlayers() {
+  const storage = store();
+  if (!storage) return;
+  try {
+    const now = Date.now();
+    const doomed: string[] = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key === LEGACY_PREFERRED_SERVER_KEY) {
+        doomed.push(key);
+        continue;
+      }
+      if (!key?.endsWith(PLAYER_KEY_SUFFIX)) continue;
+      if (readPlayerEntry(storage.getItem(key) ?? undefined, now) === undefined) doomed.push(key);
+    }
+    doomed.forEach((key) => storage.removeItem(key));
+  } catch {
+    // Same bargain as everywhere else here: never break playback over storage.
+  }
 }
