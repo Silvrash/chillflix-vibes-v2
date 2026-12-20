@@ -187,13 +187,17 @@ export function vidnestAnimePahe(anilistId: number, episodeOverride?: number): S
  * the `time` events it posts to the parent window once it is really playing.
  *
  * The other thing is coverage: their own documentation warns that not every
- * title is mapped to an AniList id yet. It leads the lineup regardless, so the
- * two vidnest endpoints behind it are what catch the titles it has not mapped.
+ * title is mapped to an AniList id yet, and the two vidnest endpoints behind it
+ * are what catch the titles it has not mapped.
+ *
+ * It usually leads the lineup, but not always — `getAnimeServers` decides, and
+ * hands the leader the name, because the pill a viewer reaches for first should
+ * be called the main one whichever address is behind it.
  */
-export function megaplayAnime(anilistId: number, episodeOverride?: number): StreamServer {
+export function megaplayAnime(anilistId: number, episodeOverride?: number, name = "Main Player"): StreamServer {
   return {
     id: "megaplay",
-    name: "Main Player",
+    name,
     getMovieLink: () => `https://megaplay.buzz/stream/ani/${anilistId}/1/sub`,
     getEpisodeLink: (_tmdbId, _season, episode) =>
       `https://megaplay.buzz/stream/ani/${anilistId}/${episodeOverride ?? episode}/sub`,
@@ -221,10 +225,10 @@ export function megaplayAnime(anilistId: number, episodeOverride?: number): Stre
  * the "can't find the file" page the three real forms share when they are
  * fetched outside an iframe.
  */
-export function megaplayAnimeByMal(malId: number, episodeOverride?: number): StreamServer {
+export function megaplayAnimeByMal(malId: number, episodeOverride?: number, name = "Spare Player"): StreamServer {
   return {
     id: "megaplay-mal",
-    name: "Spare Player",
+    name,
     getMovieLink: () => `https://megaplay.buzz/stream/mal/${malId}/1/sub`,
     getEpisodeLink: (_tmdbId, _season, episode) => `https://megaplay.buzz/stream/mal/${malId}/${episodeOverride ?? episode}/sub`,
   };
@@ -421,21 +425,74 @@ export function getAnimeServers(
   position?: AnimePosition,
   /** The show's MAL id from `/api/anime-id`, used only until the chain resolves one per cour. */
   malId?: number | null,
+  /**
+   * True when `/api/anime-id` found the ids by title search rather than in
+   * ani.zip's index — its `source` field. See `preferMal` below for what it
+   * changes and the measurements behind it.
+   */
+  unmapped = false,
 ): StreamServer[] {
   if (!anilistId) return STREAM_SERVERS;
   const entry = position?.anilistId ?? anilistId;
-  // The cour's own MAL id where the chain resolved one, the show's otherwise —
-  // exactly the compromise `entry` makes on the line above. Keeping the two
-  // megaplay slots on the same footing means they are right together and wrong
-  // together, rather than disagreeing with each other about what is on screen.
-  const mal = position?.malId ?? malId ?? null;
+  /**
+   * The MAL id that names whatever `entry` names, or nothing.
+   *
+   * The cour's own id where the chain resolved one. The show-level id ONLY while
+   * the position has not moved off the root entry, because that is the only
+   * entry it names. Past that it is a different show-length away from the truth:
+   * /watch/tv/110181?season=1&episode=300 resolves to the second entry of the
+   * run (AniList 155723) as its episode 28, and 155723 has no MAL id, so the
+   * show-level 41409 — the FIRST entry, 272 episodes — would be asked for an
+   * episode 28 that exists and is not the one on screen. `entry` is right there
+   * and this was not, so the two megaplay pills were only ever "wrong together"
+   * while the root was playing.
+   *
+   * No id rather than a wrong one: the pill is dropped below, which is also what
+   * happens when AniList knew no MAL id for the cour at all.
+   */
+  const onRootEntry = !position || position.anilistId === anilistId;
+  const mal = position?.malId ?? (onRootEntry ? (malId ?? null) : null);
+
+  /**
+   * Which of megaplay's two addresses leads.
+   *
+   * For a show ani.zip has no row for, the MAL one does, because for those shows
+   * megaplay's AniList index is the thing that is missing. Measured on the two
+   * donghua that sent me here, each address in its own iframe and each frame's
+   * `time` events attributed to it by `contentWindow`:
+   *
+   *   The God of War Dominates (AniList 117168, MAL 41409)
+   *     ani/117168/1   nothing
+   *     mal/41409/1    plays, 460.24s
+   *     mal/41409/2    plays, 302.32s
+   *     mal/41409/5    plays, 302.60s
+   *
+   *   The Guardian of Daxia (AniList 214974, MAL 62218)
+   *     ani/214974/1   plays, 1201.44s
+   *     mal/62218/1    plays, 1201.44s   — the same duration, so the same file
+   *     ani/214974/2   nothing
+   *     mal/62218/2    nothing           — megaplay has only this show's first
+   *
+   * So on this evidence the MAL address serves everything the AniList one does
+   * and some of what it does not: leading with it costs nothing even where both
+   * work, and is the difference between playing and not where only one does.
+   * Both pills are still there either way; this only decides which a viewer
+   * reaches for first.
+   *
+   * Narrow on purpose. Where ani.zip does have the show, its AniList mapping is
+   * exactly the thing megaplay indexes by, and the order it already had stands.
+   */
+  const preferMal = unmapped && Boolean(mal);
+  const byAniList = megaplayAnime(entry, position?.episode, preferMal ? "Spare Player" : "Main Player");
+  // Dropped entirely rather than shown dead when AniList knew no MAL id for
+  // this entry: a pill that cannot address anything is worse than one fewer.
+  const byMal = mal ? megaplayAnimeByMal(mal, position?.episode, preferMal ? "Main Player" : "Spare Player") : null;
+
   return [
-    megaplayAnime(entry, position?.episode),
+    preferMal && byMal ? byMal : byAniList,
     vidnestAnimePahe(entry, position?.episode),
     vidnestAnime(entry, position?.episode),
-    // Dropped entirely rather than shown dead when AniList knew no MAL id for
-    // this entry: a pill that cannot address anything is worse than one fewer.
-    ...(mal ? [megaplayAnimeByMal(mal, position?.episode)] : []),
+    ...(byMal ? [preferMal ? byAniList : byMal] : []),
     atTvdbPosition({ ...vidLink, name: "Extra Player" }, position?.tvdb),
   ];
 }

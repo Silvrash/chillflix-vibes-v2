@@ -98,6 +98,8 @@ interface AniListNode {
 interface AniListMedia {
   id: number;
   format?: string | null;
+  /** Only `native` is read, and only by `findByNativeTitle` — see why there. */
+  title?: { native?: string | null } | null;
   /** This entry's MyAnimeList id, which megaplay accepts in place of the AniList one. */
   idMal?: number | null;
   episodes?: number | null;
@@ -250,7 +252,9 @@ const PARENT_RELATIONS = ["PARENT", "ALTERNATIVE", "SIDE_STORY"];
  * Resolved by id rather than by searching for the title, which is the part that
  * would quietly go wrong: anime titles collide, transliterate several ways, and
  * a near-miss would play a different show without ever looking broken. A
- * relation is a statement AniList itself makes.
+ * relation is a statement AniList itself makes. `findByNativeTitle` below does
+ * search, under conditions narrow enough to answer that objection; it is the
+ * last resort for a show ani.zip has never heard of, not an alternative here.
  *
  * Only an unambiguous answer is taken. Where a relation type offers more than
  * one run, nothing is returned and the caller keeps what ani.zip said — still
@@ -291,5 +295,83 @@ export const getMainEntry = unstable_cache(
     }
   },
   ["anime-main-entry"],
+  { revalidate: WEEK, tags: ["anime-chain"] },
+);
+
+/**
+ * Ten candidates is plenty: AniList ranks an exact-string search first, and the
+ * match below is exact, so a title that is not in the first page is not going to
+ * be matched by a later one either.
+ */
+const SEARCH_QUERY = `
+  query ($search: String) {
+    Page(perPage: 10) {
+      media(search: $search, type: ANIME) {
+        id
+        idMal
+        format
+        title { native }
+      }
+    }
+  }
+`;
+
+/**
+ * The AniList entry whose native title is exactly `nativeTitle` — the last
+ * resort for a show ani.zip has no mapping for at all.
+ *
+ * Donghua is the case this exists for. ani.zip indexes Japanese anime against
+ * TMDB thoroughly and Chinese animation hardly at all: `themoviedb_id=110181`
+ * (The God of War Dominates, 702 episodes) and `themoviedb_id=297924` (The
+ * Guardian of Daxia) both answer 404, so `anilistId` came back null and every
+ * AniList-keyed player was dropped for the TMDB-keyed lineup, which cannot play
+ * these shows. AniList knows both perfectly well.
+ *
+ * `getMainEntry` explains why resolving by title is normally the wrong idea, and
+ * that reasoning stands. What makes this narrow enough to be safe is the field:
+ * this matches on the NATIVE title, not romaji and not English. TMDB's
+ * `original_name` for a donghua is the Chinese title as the studio wrote it, and
+ * so is AniList's `title.native` — 武神主宰 against 武神主宰. The failure mode the
+ * other comment warns about is a near-miss, and a CJK string either is the same
+ * string or it is not; there is no near. Romaji is exactly where the near-misses
+ * live ("Wushen Zhuzai" against "Wu Shen Zhu Zai"), and English titles are
+ * assigned by whoever licensed the show, so neither is consulted.
+ *
+ * Three further conditions, each of which has to hold:
+ *
+ *  - Exact equality, trimmed. Not contains, not case-folded, not normalised.
+ *  - A numbered run format, so a recap or a music video cannot answer for a run.
+ *  - Exactly one survivor. Two entries sharing a native title are two cours of
+ *    something, and nothing here can say which one the viewer meant, so this
+ *    returns null and the caller keeps the fallback it already had.
+ *
+ * The caller is expected to have established that the show is anime before
+ * asking — this does not check, and a search per unrecognised id would be a
+ * waste of someone else's service.
+ */
+export const findByNativeTitle = unstable_cache(
+  async (nativeTitle: string): Promise<{ anilistId: number; malId: number | null } | null> => {
+    const wanted = nativeTitle.trim();
+    if (!wanted) return null;
+
+    try {
+      const res = await fetch(ANILIST_ENDPOINT, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json", "user-agent": USER_AGENT },
+        body: JSON.stringify({ query: SEARCH_QUERY, variables: { search: wanted } }),
+        cache: "no-store",
+      });
+      if (!res.ok) return null;
+
+      const media: AniListMedia[] = (await res.json())?.data?.Page?.media ?? [];
+      const matches = media.filter((entry) => entry?.title?.native?.trim() === wanted && RUN_FORMATS.has(entry.format ?? ""));
+      if (matches.length !== 1) return null;
+
+      return { anilistId: matches[0].id, malId: matches[0].idMal ?? null };
+    } catch {
+      return null;
+    }
+  },
+  ["anime-native-title"],
   { revalidate: WEEK, tags: ["anime-chain"] },
 );

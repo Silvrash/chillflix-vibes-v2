@@ -392,7 +392,12 @@ export function WatchView({ id, type }: WatchViewProps) {
   // opened first its AniList id to the other, and that id now picks the player.
   const animeId = useQuery({
     queryKey: ["anime-id", type, id],
-    queryFn: async (): Promise<{ anilistId: number | null; malId?: number | null; chain?: AnimeChainEntry[] }> => {
+    queryFn: async (): Promise<{
+      anilistId: number | null;
+      malId?: number | null;
+      chain?: AnimeChainEntry[];
+      source?: string;
+    }> => {
       const res = await fetch(`/api/anime-id/${id}?type=${type}`);
       if (!res.ok) return { anilistId: null, malId: null };
       return res.json();
@@ -406,6 +411,11 @@ export function WatchView({ id, type }: WatchViewProps) {
   // missing, which is also where the AniList slot beside it is using the
   // series-level AniList id for the same reason.
   const malId = animeId.data?.malId ?? null;
+  // ani.zip had no row for this show and the ids came from an AniList title
+  // search instead. It decides which megaplay address leads — see
+  // `getAnimeServers`. An older response carries no `source` and reads as
+  // mapped, which is the order the lineup has always had.
+  const unmapped = animeId.data?.source === "anilist-title";
 
   /**
    * Which AniList entry plays, and its own episode number.
@@ -692,8 +702,12 @@ export function WatchView({ id, type }: WatchViewProps) {
   // `getAnimeServers(null)` would instead put a third player under a film.
   const servers = useMemo<StreamServer[]>(
     () =>
-      anilistId && animeAddressable ? getAnimeServers(anilistId, animeEpisode, malId) : isTv ? STREAM_SERVERS : MOVIE_SERVERS,
-    [isTv, anilistId, animeEpisode, malId, animeAddressable],
+      anilistId && animeAddressable
+        ? getAnimeServers(anilistId, animeEpisode, malId, unmapped)
+        : isTv
+          ? STREAM_SERVERS
+          : MOVIE_SERVERS,
+    [isTv, anilistId, animeEpisode, malId, animeAddressable, unmapped],
   );
   // A remembered provider need not be in this lineup at all — vidnest on a film,
   // vidsrc.to on the shorter movie lineup — and then the main player is what
