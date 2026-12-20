@@ -95,32 +95,69 @@ export function isReloadSeekableServer(id: string | null | undefined): boolean {
  * static error page with no player on it to speak. The other three are silent
  * either way, so silence from them means nothing.
  *
- * vidlink is NOT here, and the reason is worth keeping, because it looks like it
- * should be. It talks plenty — but it talks identically whether or not it can
- * play what it was asked for. Side by side, a Final Space episode it cannot play
- * against a film it can:
+ * vidlink is here too, but it answers a different question and it took two
+ * wrong measurements to see it. Asked whether it has BOOTED, it is useless: a
+ * Final Space episode it cannot play and a film it can both send the same 20x
+ * {"type":"sr"} and ~10x MEDIA_DATA, and the MEDIA_DATA is not even about the
+ * current title — both frames reported `"title":"Fight Club"`, because that
+ * message is vidlink's saved watch history. Worse, both measurements that said
+ * so were taken in a hidden sandboxed frame, which never plays anything.
  *
- *   /tv/74387/2/4   20x {"type":"sr"}   10x MEDIA_DATA
- *   /movie/550      20x {"type":"sr"}   11x MEDIA_DATA
+ * Asked whether it is PLAYING, it answers cleanly. In the real frame, loaded
+ * fresh and left alone:
  *
- * Indistinguishable. And the MEDIA_DATA payload is no help either: BOTH frames
- * reported `"title":"Fight Club"`, because that message is vidlink's saved watch
- * history rather than a statement about what is loaded. vidlink serves a real
- * working player and fails afterwards, on the media — which is what the viewer
- * sees as "Error Code: 224003". A player booting is not a player playing, and
- * only megaplay makes the two the same question.
+ *   /tv/74387/2/4 (fails)    7 messages, all `sr`      0 timeupdate
+ *   /tv/74387/1/1 (plays)   61 messages               38 timeupdate, first at 20 ms
  *
- * So silence from a provider on this list is evidence; everything else is not
+ * The signal is `PLAYER_EVENT` carrying `event: "timeupdate"` and a numeric
+ * `currentTime` — a clock that is moving. vidlink serves a real player and
+ * fails afterwards on the media, which the viewer sees as "Error Code: 224003";
+ * the player is there, it simply never starts. So for vidlink, booting and
+ * playing are different questions and only the second one is worth asking.
+ *
+ * That difference is why `PLAYBACK_PROVED_SERVERS` exists below: megaplay
+ * announces BEFORE playback (PLAYER_READY, ~130 ms), so its silence can be read
+ * the moment the frame has had time to load, while vidlink only speaks as a
+ * CONSEQUENCE of playback, so its silence means nothing until something has
+ * actually tried to play.
+ *
+ * Silence from a provider on this list is evidence; everything else is not
  * judged at all. No provider is ever hidden or demoted for failing to speak.
- *
- * megaplay announces before playback rather than as a consequence of it —
- * PLAYER_READY arrives in about 130 ms, long before anyone presses play — so a
- * browser that blocks autoplay does not make a working player look dead.
  */
-const ANNOUNCING_SERVERS = new Set(["megaplay", "megaplay-mal"]);
+const ANNOUNCING_SERVERS = new Set(["megaplay", "megaplay-mal", "vidlink"]);
+
+/**
+ * Of those, the ones whose only proof of life is a moving clock.
+ *
+ * A browser that blocks autoplay keeps one of these silent while it is in
+ * perfect health, so its silence may only be read once playback has been
+ * attempted — see the interaction gate in `useLivePlayerFallback`. Reading it
+ * any earlier would move viewers off working players, which is a worse bug than
+ * the one this is for.
+ */
+const PLAYBACK_PROVED_SERVERS = new Set(["vidlink"]);
+
+/**
+ * And the ones that can be checked in a hidden probe frame.
+ *
+ * The same split, from the other side: a probe is sandboxed, off-screen and
+ * denied autoplay, so it can only ever observe a provider that speaks on boot.
+ * Probing vidlink would produce silence every time and prove nothing at all.
+ */
+const PROBEABLE_SERVERS = new Set(["megaplay", "megaplay-mal"]);
 
 export function isAnnouncingServer(id: string | null | undefined): boolean {
   return Boolean(id && ANNOUNCING_SERVERS.has(id));
+}
+
+/** Whether this provider proves itself only by playing, not by loading. */
+export function provesByPlayback(id: string | null | undefined): boolean {
+  return Boolean(id && PLAYBACK_PROVED_SERVERS.has(id));
+}
+
+/** Whether this provider can be verified in a hidden, sandboxed probe frame. */
+export function isProbeableServer(id: string | null | undefined): boolean {
+  return Boolean(id && PROBEABLE_SERVERS.has(id));
 }
 
 /** Past this, a player that was reporting is treated as stopped rather than slow. */

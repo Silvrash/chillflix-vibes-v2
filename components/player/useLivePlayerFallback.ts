@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 
-import { isAnnouncingServer } from "@/lib/party/player-link";
+import { isAnnouncingServer, isProbeableServer, provesByPlayback } from "@/lib/party/player-link";
 import type { StreamServer } from "@/lib/streaming/vidsrc";
 
 /**
@@ -35,14 +35,20 @@ import type { StreamServer } from "@/lib/streaming/vidsrc";
  *    the replacement, it is a fact about the current one: it announces, it did
  *    not, so it is dead, and an unknown player beats a known-dead one.
  *
- * What it does NOT cover is worth being plain about, because it is most of the
- * catalogue. Only megaplay can be asked this question, and megaplay is only in
- * the anime lineup. Films and non-anime series are led by vidlink, which talks
- * identically whether or not it can play — so for
- * /watch/tv/74387?season=2&episode=4, a Final Space episode vidlink loads and
- * then fails on, this does nothing at all. It cannot: nothing in that lineup
- * can be asked, and stepping a viewer off a vidlink player that is working
- * perfectly well would be worse than leaving the broken one in place.
+ *  - Two providers are asked two different questions, because they fail in two
+ *    different ways. megaplay either serves a player or serves an error page,
+ *    so "did it boot?" settles it and can be settled before anyone presses
+ *    play. vidlink always serves a working player and then fails on the media —
+ *    /watch/tv/74387?season=2&episode=4 is exactly that, the Final Space
+ *    episode that shows "Error Code: 224003" — so the only question worth
+ *    asking it is "is the clock moving?", and that cannot be answered until
+ *    something has tried to play.
+ *
+ *    Hence the interaction gate: for vidlink this watches nothing at all until
+ *    the viewer has clicked into the frame, because a browser that blocks
+ *    autoplay leaves a perfectly healthy player silent, and moving someone off
+ *    a working player would be a worse bug than the one being fixed. Once they
+ *    have clicked, silence for ten seconds means it is not going to play.
  *  - It moves at most once, and never from a player that has not proven itself
  *    dead. A silent provider cannot prove that, so landing on one ends it.
  *  - It never overrules a choice. It acts only while the selection is the one
@@ -125,11 +131,17 @@ function readsAsAlive(raw: unknown): boolean {
   if (d.event === "PLAYER_READY" || d.event === "PIP_STATE") return true;
   if (typeof d.megaCommand === "string") return true;
 
-  // vidlink's `sr` and `MEDIA_DATA` are deliberately absent. It sends both in
-  // identical numbers whether or not it can play the episode — see
-  // `isAnnouncingServer` — so reading them as life would be reading noise. It
-  // never reaches here anyway, since it is not an announcing provider, but the
-  // omission is the point and not an oversight.
+  // vidlink, and ONLY its moving clock. `sr` and `MEDIA_DATA` are deliberately
+  // not accepted: it sends both in identical numbers whether or not it can play
+  // the episode, and the MEDIA_DATA is its saved watch history rather than
+  // anything about the current title. A `timeupdate` with a real `currentTime`
+  // is the one message it cannot send unless it is actually playing — measured
+  // at 38 of them on an episode that plays and 0 on one that does not.
+  const inner = d.data as Record<string, unknown> | undefined;
+  if (d.type === "PLAYER_EVENT" && inner?.event === "timeupdate" && typeof inner.currentTime === "number") {
+    return true;
+  }
+
   return false;
 }
 
@@ -167,12 +179,14 @@ export function useLivePlayerFallback({ frame, servers, server, src, enabled, li
 
     let alive = false;
     let stopped = false;
+    let scheduled = false;
     const probes: HTMLIFrameElement[] = [];
     const timers: ReturnType<typeof setTimeout>[] = [];
 
     const cleanUp = () => {
       stopped = true;
       window.removeEventListener("message", onMessage);
+      window.removeEventListener("blur", onInteract);
       timers.forEach(clearTimeout);
       probes.forEach((probe) => probe.remove());
     };
@@ -196,58 +210,84 @@ export function useLivePlayerFallback({ frame, servers, server, src, enabled, li
       if (id) latest.current.onFallback(id);
     }
 
+    /**
+     * The viewer clicking inside a cross-origin frame is not an event we can
+     * see, but losing the window's focus to that frame is: the browser moves
+     * `activeElement` onto the iframe element itself. Checked on the next tick
+     * because focus has not moved yet while `blur` is dispatching.
+     */
+    function onInteract() {
+      setTimeout(() => {
+        if (stopped || alive) return;
+        if (document.activeElement === frame) scheduleJudgement();
+      }, 0);
+    }
+
     window.addEventListener("message", onMessage);
 
-    timers.push(
-      setTimeout(() => {
-        if (alive || stopped) return;
+    const scheduleJudgement = () => {
+      if (scheduled || stopped) return;
+      scheduled = true;
+      timers.push(
+        setTimeout(() => {
+          if (alive || stopped) return;
 
-        // The chosen player announces and has not, so it is dead. From here
-        // something has to change; the only question left is to what.
-        const lineup = latest.current.servers;
+          // The chosen player announces and has not, so it is dead. From here
+          // something has to change; the only question left is to what.
+          const lineup = latest.current.servers;
 
-        // The next pill along, wrapping, which is where this lands when nothing
-        // can be verified. Taken now because `cleanUp` empties what it reads.
-        const after = lineup.findIndex((candidate) => candidate.id === server.id);
-        const next = after === -1 ? null : (lineup[(after + 1) % lineup.length] ?? null);
-        const stepOn = () => {
-          cleanUp();
-          if (next && next.id !== server.id) latest.current.onFallback(next.id);
-        };
+          // The next pill along, wrapping, which is where this lands when nothing
+          // can be verified. Taken now because `cleanUp` empties what it reads.
+          const after = lineup.findIndex((candidate) => candidate.id === server.id);
+          const next = after === -1 ? null : (lineup[(after + 1) % lineup.length] ?? null);
+          const stepOn = () => {
+            cleanUp();
+            if (next && next.id !== server.id) latest.current.onFallback(next.id);
+          };
 
-        // Every other announcing provider, in the lineup's own order, so a
-        // verified fallback still respects which of them this app prefers.
-        const candidates = lineup.filter((candidate) => candidate.id !== server.id && isAnnouncingServer(candidate.id));
-        if (!candidates.length) return stepOn();
+          // Every other announcing provider, in the lineup's own order, so a
+          // verified fallback still respects which of them this app prefers.
+          const candidates = lineup.filter((candidate) => candidate.id !== server.id && isProbeableServer(candidate.id));
+          if (!candidates.length) return stepOn();
 
-        for (const candidate of candidates) {
-          const probe = document.createElement("iframe");
-          probe.setAttribute("sandbox", PROBE_SANDBOX);
-          probe.setAttribute("aria-hidden", "true");
-          probe.dataset.serverId = candidate.id;
-          // Off-screen rather than display:none, because that stops some
-          // players initialising at all and a probe that never boots proves
-          // nothing.
-          probe.style.cssText = "position:fixed;width:1px;height:1px;left:-9999px;top:0;opacity:0;pointer-events:none";
-          // No autoplay permission, so a probe cannot be heard over the player
-          // the viewer is looking at. It costs nothing: both announcing
-          // providers speak on boot rather than on playback, which is the whole
-          // reason this can be answered before anyone presses play.
-          probe.allow = "encrypted-media";
-          try {
-            probe.src = latest.current.linkFor(candidate);
-          } catch {
-            continue;
+          for (const candidate of candidates) {
+            const probe = document.createElement("iframe");
+            probe.setAttribute("sandbox", PROBE_SANDBOX);
+            probe.setAttribute("aria-hidden", "true");
+            probe.dataset.serverId = candidate.id;
+            // Off-screen rather than display:none, because that stops some
+            // players initialising at all and a probe that never boots proves
+            // nothing.
+            probe.style.cssText = "position:fixed;width:1px;height:1px;left:-9999px;top:0;opacity:0;pointer-events:none";
+            // No autoplay permission, so a probe cannot be heard over the player
+            // the viewer is looking at. It costs nothing: both announcing
+            // providers speak on boot rather than on playback, which is the whole
+            // reason this can be answered before anyone presses play.
+            probe.allow = "encrypted-media";
+            try {
+              probe.src = latest.current.linkFor(candidate);
+            } catch {
+              continue;
+            }
+            probes.push(probe);
+            document.body.appendChild(probe);
           }
-          probes.push(probe);
-          document.body.appendChild(probe);
-        }
 
-        // Nobody answered. The dead player is still dead, so move along the
-        // lineup rather than leaving the viewer sitting on it.
-        timers.push(setTimeout(stepOn, PROBE_MS));
-      }, GRACE_MS),
-    );
+          // Nobody answered. The dead player is still dead, so move along the
+          // lineup rather than leaving the viewer sitting on it.
+          timers.push(setTimeout(stepOn, PROBE_MS));
+        }, GRACE_MS),
+      );
+    };
+
+    // megaplay speaks on boot, so the clock starts now. vidlink speaks only
+    // while playing, so it starts when the viewer gives it something to prove —
+    // a click into the frame, which is what pressing play is from out here.
+    if (provesByPlayback(server.id)) {
+      window.addEventListener("blur", onInteract);
+    } else {
+      scheduleJudgement();
+    }
 
     return cleanUp;
   }, [frame, src, server.id, enabled]);
