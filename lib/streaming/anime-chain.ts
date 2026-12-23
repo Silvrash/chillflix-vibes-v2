@@ -316,8 +316,31 @@ const SEARCH_QUERY = `
   }
 `;
 
+const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+
 /**
- * The AniList entry whose native title is exactly `nativeTitle` — the last
+ * One spelling for the parts of a native title that are typography, not name.
+ *
+ * TMDB files Soul Land 2 (228429) as 斗罗大陆Ⅱ绝世唐门 and AniList as
+ * 斗罗大陆2绝世唐门: the same title, with the number written two ways. NFKC folds
+ * the single-character numeral `Ⅱ` and full-width forms to plain letters, and
+ * the numeral then becomes a digit. The number itself is kept, so a second
+ * season still never matches the first.
+ *
+ * A lone I, V or X is left alone, being as likely a letter as a number.
+ */
+function foldTitle(title: string): string {
+  return title
+    .normalize("NFKC")
+    .replace(/\s+/g, "")
+    .replace(
+      /(^|[^A-Za-z])(VIII|VII|VI|IV|IX|III|II)(?![A-Za-z])/g,
+      (_, before, numeral) => before + (ROMAN.indexOf(numeral) + 1),
+    );
+}
+
+/**
+ * The AniList entry whose native title is `nativeTitle` — the last
  * resort for a show ani.zip has no mapping for at all.
  *
  * Donghua is the case this exists for. ani.zip indexes Japanese anime against
@@ -339,11 +362,18 @@ const SEARCH_QUERY = `
  *
  * Three further conditions, each of which has to hold:
  *
- *  - Exact equality, trimmed. Not contains, not case-folded, not normalised.
+ *  - Exact equality, trimmed; failing that, equality once `foldTitle` has
+ *    written numerals and widths one way. Never contains, and never AniList's
+ *    synonyms: 狐妖小红娘 is a synonym of the 24-episode Japanese broadcast of
+ *    Fox Spirit Matchmaker, which is not the run TMDB files under that name.
  *  - A numbered run format, so a recap or a music video cannot answer for a run.
  *  - Exactly one survivor. Two entries sharing a native title are two cours of
  *    something, and nothing here can say which one the viewer meant, so this
  *    returns null and the caller keeps the fallback it already had.
+ *
+ * Throws when AniList cannot be reached, rather than answering null: a null is
+ * cached for a week, so one rate-limited request would otherwise cost a show its
+ * anime players for that long. The caller already treats a throw as no match.
  *
  * The caller is expected to have established that the show is anime before
  * asking — this does not check, and a search per unrecognised id would be a
@@ -354,24 +384,24 @@ export const findByNativeTitle = unstable_cache(
     const wanted = nativeTitle.trim();
     if (!wanted) return null;
 
-    try {
-      const res = await fetch(ANILIST_ENDPOINT, {
-        method: "POST",
-        headers: { "content-type": "application/json", accept: "application/json", "user-agent": USER_AGENT },
-        body: JSON.stringify({ query: SEARCH_QUERY, variables: { search: wanted } }),
-        cache: "no-store",
-      });
-      if (!res.ok) return null;
+    const res = await fetch(ANILIST_ENDPOINT, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json", "user-agent": USER_AGENT },
+      body: JSON.stringify({ query: SEARCH_QUERY, variables: { search: wanted } }),
+      cache: "no-store",
+    });
+    if (!res.ok) throw new Error(`AniList search answered ${res.status}`);
 
-      const media: AniListMedia[] = (await res.json())?.data?.Page?.media ?? [];
-      const matches = media.filter((entry) => entry?.title?.native?.trim() === wanted && RUN_FORMATS.has(entry.format ?? ""));
-      if (matches.length !== 1) return null;
+    const media: AniListMedia[] = (await res.json())?.data?.Page?.media ?? [];
+    const runs = media.filter((entry) => RUN_FORMATS.has(entry?.format ?? ""));
+    const exact = runs.filter((entry) => entry.title?.native?.trim() === wanted);
+    const matches = exact.length ? exact : runs.filter((entry) => foldTitle(entry.title?.native ?? "") === foldTitle(wanted));
+    if (matches.length !== 1) return null;
 
-      return { anilistId: matches[0].id, malId: matches[0].idMal ?? null };
-    } catch {
-      return null;
-    }
+    return { anilistId: matches[0].id, malId: matches[0].idMal ?? null };
   },
-  ["anime-native-title"],
+  // Versioned because the answers outlive a deploy: the nulls stored before
+  // `foldTitle` existed would otherwise be served for the rest of their week.
+  ["anime-native-title", "v2"],
   { revalidate: WEEK, tags: ["anime-chain"] },
 );
