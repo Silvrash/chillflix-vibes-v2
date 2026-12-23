@@ -45,12 +45,14 @@ private const val LANGUAGE = "en"
 private const val VIDLINK_OPTIONS =
     "primaryColor=2563eb&secondaryColor=a2a2a2&iconColor=eefdec&icons=vid&title=true&poster=true&nextbutton=true"
 
+// vidsrc.me, at the address it now redirects to: vidsrc-embed.ru has lapsed. The
+// id keeps the old name because stored preferences and the site both use it.
 private val VidSrcEmbed = Player(
     id = PLAYER_VIDSRC_EMBED,
     label = "Alternate Player",
-    host = "vidsrc-embed.ru",
-    movieUrl = { id -> "https://vidsrc-embed.ru/embed/movie?tmdb=$id&ds_lang=$LANGUAGE" },
-    episodeUrl = { id, s, e -> "https://vidsrc-embed.ru/embed/tv?tmdb=$id&season=$s&episode=$e&ds_lang=$LANGUAGE" },
+    host = "vidsrc.sh",
+    movieUrl = { id -> "https://vidsrc.sh/embed/movie?tmdb=$id&ds_lang=$LANGUAGE" },
+    episodeUrl = { id, s, e -> "https://vidsrc.sh/embed/tv?tmdb=$id&season=$s&episode=$e&ds_lang=$LANGUAGE" },
 )
 
 private val VidLink = Player(
