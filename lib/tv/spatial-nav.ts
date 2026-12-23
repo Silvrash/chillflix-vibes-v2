@@ -181,6 +181,21 @@ function canStepOption(select: HTMLSelectElement, dir: Direction): boolean {
   return false;
 }
 
+/**
+ * Whether `el` is scrolled out of sight inside a scroll area `current` is not in.
+ *
+ * Such an element still has a box, drawn nowhere but laid out over whatever the
+ * page has past the edge of that area, so from outside it would answer arrows
+ * meant for what the viewer can see. From inside it is just the next row.
+ */
+function isClippedAway(el: HTMLElement, current: HTMLElement): boolean {
+  const region = el.closest("[data-scroll-region]");
+  if (!region || region.contains(current)) return false;
+  const r = el.getBoundingClientRect();
+  const box = region.getBoundingClientRect();
+  return r.bottom <= box.top || r.top >= box.bottom;
+}
+
 /** Nearest focusable to `current` in `dir`, or null if nothing lies that way. */
 function findNext(current: HTMLElement, dir: Direction): HTMLElement | null {
   const c = current.getBoundingClientRect();
@@ -191,7 +206,7 @@ function findNext(current: HTMLElement, dir: Direction): HTMLElement | null {
   let bestScore = Infinity;
 
   for (const el of candidates(navigationRoot(current))) {
-    if (el === current) continue;
+    if (el === current || isClippedAway(el, current)) continue;
     const r = el.getBoundingClientRect();
     const dx = r.left + r.width / 2 - cx;
     const dy = r.top + r.height / 2 - cy;

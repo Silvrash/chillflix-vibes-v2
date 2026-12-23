@@ -441,6 +441,8 @@ export interface Episode {
   name: string;
   overview: string;
   production_code: string;
+  /** Minutes. Missing for most episodes that have not aired. */
+  runtime?: number | null;
   season_number: number;
   still_path: string;
   vote_average: number;

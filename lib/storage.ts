@@ -119,6 +119,36 @@ export function setLastWatched(type: MediaType | string, id: string | number, se
 }
 
 /**
+ * The episodes of a series watched on this browser, as `{ "<season>": [1, 2, …] }`.
+ *
+ * One key per series, and a new one, so SCHEMA_VERSION stays where it is — see
+ * the note on the player preference below for why bumping it is expensive.
+ */
+function watchedKey(id: string | number) {
+  return `tv-${id}-watched`;
+}
+
+function readWatched(id: string | number): Record<string, number[]> {
+  try {
+    const parsed: unknown = JSON.parse(read(watchedKey(id)) ?? "{}");
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, number[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getWatchedEpisodes(id: string | number, season: number): number[] {
+  const episodes = readWatched(id)[season];
+  return Array.isArray(episodes) ? episodes : [];
+}
+
+export function addWatchedEpisode(id: string | number, season: number, episode: number) {
+  const episodes = getWatchedEpisodes(id, season);
+  if (episodes.includes(episode)) return;
+  write(watchedKey(id), JSON.stringify({ ...readWatched(id), [season]: [...episodes, episode].sort((a, b) => a - b) }));
+}
+
+/**
  * Remembers the player the viewer picked FOR ONE TITLE, for 28 days.
  *
  * It used to be a single global key, which quietly made one title's answer

@@ -16,7 +16,7 @@ import {
   type StreamServer,
 } from "@/lib/streaming/vidsrc";
 import { useLivePlayerFallback } from "./useLivePlayerFallback";
-import { getTMDBImageUrl } from "@/lib/tmdb/images";
+import { useWatchedEpisodes } from "./useWatchedEpisodes";
 import { ANIMATION_GENRE, isAnimeLanguage } from "@/lib/tmdb/anime";
 import {
   MediaType,
@@ -33,7 +33,7 @@ import {
   type TVDetails,
   type TVShow,
 } from "@/lib/tmdb/queries";
-import { cn, formatDate, getYear, normalizeRating, pad2, parseCalendarDate } from "@/lib/utils";
+import { cn, getYear, normalizeRating, pad2, parseCalendarDate } from "@/lib/utils";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpRight,
@@ -44,7 +44,6 @@ import {
   ChevronRight,
   Clock,
   Layers,
-  Play,
   Star,
 } from "lucide-react";
 import Link from "next/link";
@@ -52,10 +51,11 @@ import { createParser, parseAsString, useQueryState, useQueryStates } from "nuqs
 import { StartWatchParty } from "@/components/party/StartWatchParty";
 import { WatchPartyPanel } from "@/components/party/WatchPartyPanel";
 import { isHosting } from "@/lib/party/hosting";
-import { isReloadSeekableServer, isSeekableServer, usePlayerLink } from "@/lib/party/player-link";
+import { isAnnouncingServer, isReloadSeekableServer, isSeekableServer, usePlayerLink } from "@/lib/party/player-link";
 import type { PartyMedia } from "@/lib/party/types";
 import { useWatchParty } from "@/lib/party/useWatchParty";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { EpisodeGrid, episodeAirInfo } from "./EpisodeGrid";
 import { Player } from "./Player";
 
 /**
@@ -745,6 +745,7 @@ export function WatchView({ id, type }: WatchViewProps) {
   );
   const startAt = pendingStart?.key === startKey(server.id) ? pendingStart.at : undefined;
   const playerLink = usePlayerLink(frame, server.id, reloadAt);
+
   // ZokoAnime's half of auto-advance. Its message names no episode, so the frame
   // it came from is what ties it to the one playing.
   useEffect(() => {
@@ -757,6 +758,15 @@ export function WatchView({ id, type }: WatchViewProps) {
     window.addEventListener("message", onPlayerMessage);
     return () => window.removeEventListener("message", onPlayerMessage);
   }, [isTv, frame]);
+
+  const watchedEpisodes = useWatchedEpisodes({
+    tvId: isTv ? id : null,
+    season,
+    episode,
+    frame,
+    reports: isAnnouncingServer(server.id),
+    runtime: currentEpisode?.runtime ?? runtime,
+  });
 
   // Hold the iframe until the AniList lookup settles, so anime doesn't briefly
   // load a fallback before switching to an anime player.
@@ -907,8 +917,8 @@ export function WatchView({ id, type }: WatchViewProps) {
         {/* Main column: player + controls + info. For movies it fills the width
             but is capped by viewport height so the 16:9 player never overflows. */}
         <div className={cn("min-w-0", !isTv && "mx-auto w-full max-w-[calc(72vh*16/9)]")}>
-          {/* On lg, the player + info sticks so the episode list scrolls with the
-              page — a single page scrollbar instead of a nested second one. */}
+          {/* On lg, the player + info sticks, so it stays put while a sidebar taller
+              than it — a watch party above the episodes — scrolls past. */}
           <div className={cn(isTv && "lg:sticky lg:top-20 lg:self-start")}>
             <Player src={src} title={title} onBeforeEngage={releasePosition} onFrameChange={setFrame} />
 
@@ -989,10 +999,11 @@ export function WatchView({ id, type }: WatchViewProps) {
                 )
               )}
             </div>
-            <EpisodeList
+            <EpisodeGrid
               episodes={episodes}
               loading={seasonDetails.isLoading}
               current={episode}
+              watched={watchedEpisodes}
               onSelect={(value) => moveTo(season, value)}
             />
             {!seasonDetails.isLoading && (
@@ -1402,17 +1413,6 @@ function EpisodeNavButton({
 }
 
 /**
- * Formats an episode's air date; `upcoming` is true only when a future date is
- * known. Both halves come from the shared helpers so this page and the detail
- * page can't drift apart on either the wording or the aired/unaired cutoff.
- */
-function episodeAirInfo(airDate?: string): { label: string | null; upcoming: boolean } {
-  const date = parseCalendarDate(airDate);
-  if (!date) return { label: null, upcoming: false };
-  return { label: formatDate(airDate), upcoming: date.getTime() > Date.now() };
-}
-
-/**
  * Find the next, not-yet-released season so we can surface its premiere date.
  * Prefers an explicit future season in `seasons[]`; falls back to a premiere
  * (episode 1) flagged by `next_episode_to_air`. Returns null when nothing is known.
@@ -1472,159 +1472,6 @@ function SeasonStatusFooter({
       ) : isLastSeason && inProduction ? (
         <p className="mt-1.5 text-xs text-muted">Next season in production — date to be announced.</p>
       ) : null}
-    </div>
-  );
-}
-
-/**
- * Keeps the episode that is playing in view in the list beside the player.
- *
- * Landing on a deep link (…?episode=27) or pressing Next used to leave the list
- * wherever it was, so the row that is playing could be a screenful away —
- * on a sixty-three episode season, several.
- *
- * Only from `lg` up, where the list is a column beside a player that is sticky:
- * the page scrolls under the player and the player stays. Narrower than that the
- * list is stacked below the player, and scrolling a row up to the viewport would
- * push what is playing off the top of it.
- *
- * `block: "nearest"` so a row already on screen is left alone — no scroll at all
- * for the common case of picking the next episode in a short season — and the
- * motion is dropped for anyone who has asked for less of it.
- */
-function useScrollActiveIntoView(current: number, count: number) {
-  const activeRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    const node = activeRef.current;
-    if (!node || typeof window === "undefined") return;
-    if (!window.matchMedia("(min-width: 1024px)").matches) return;
-
-    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    node.scrollIntoView({ block: "nearest", behavior: still ? "auto" : "smooth" });
-    // `count` is in here so a season change re-runs this once its own episodes
-    // have rendered: the episode number alone can be unchanged across the swap.
-  }, [current, count]);
-
-  return activeRef;
-}
-
-function EpisodeList({
-  episodes,
-  loading,
-  current,
-  onSelect,
-}: {
-  episodes: Episode[];
-  loading: boolean;
-  current: number;
-  onSelect: (episode: number) => void;
-}) {
-  const activeRef = useScrollActiveIntoView(current, episodes.length);
-
-  if (loading) {
-    return (
-      <div className="flex justify-center rounded-2xl border border-white/10 bg-white/[0.02] py-16">
-        <Spinner />
-      </div>
-    );
-  }
-
-  if (episodes.length === 0) {
-    return (
-      <p className="rounded-2xl border border-white/10 bg-white/[0.02] py-16 text-center text-sm text-muted">
-        No episodes found for this season.
-      </p>
-    );
-  }
-
-  return (
-    // The list scrolls with the page rather than inside itself — one scrollbar
-    // on the page, not a second nested one. Which is why bringing the active
-    // episode into view is a page scroll, and why `useScrollActiveIntoView`
-    // only does it from `lg` up: there the player is sticky and stays put while
-    // this column moves under it, and below that breakpoint the list sits under
-    // the player, so the same scroll would push what is playing off screen.
-    <div className="space-y-1.5">
-      {episodes.map((ep, index) => {
-        const active = ep.episode_number === current;
-        const still = getTMDBImageUrl(ep.still_path, "w300");
-        const air = episodeAirInfo(ep.air_date);
-        const isFinale = episodes.length > 1 && index === episodes.length - 1;
-        return (
-          // The same card the detail page's episode grid uses, laid out as a row:
-          // a viewer picking an episode there and picking one here should not be
-          // looking at two different kinds of thing.
-          <button
-            key={ep.id}
-            ref={active ? activeRef : undefined}
-            type="button"
-            onClick={() => onSelect(ep.episode_number)}
-            disabled={air.upcoming}
-            aria-current={active}
-            className={cn(
-              "flex w-full gap-2.5 rounded-xl border p-2 text-left transition",
-              active ? "border-white/25 bg-white/[0.08]" : "border-white/10 bg-white/[0.03]",
-              air.upcoming ? "cursor-default opacity-60" : "hover:bg-white/[0.09] hover:ring-1 hover:ring-white/20",
-            )}
-          >
-            {/* Literal `aspect-video`, with the width on this wrapper: globals.css's
-                pre-aspect-ratio fallback for old TV browsers is a percentage padding,
-                and percentages resolve against the containing block — put both on one
-                flex item and the still is sized off the whole row instead of off w-28. */}
-            {/* Narrow enough that the row's height is set by its three lines of
-                text rather than by the still — the still is a glance, not the
-                thing being read. */}
-            <div className="w-20 shrink-0">
-              <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-surface-light">
-                {still ? (
-                  <img src={still} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
-                ) : (
-                  <span className="absolute inset-0 flex items-center justify-center text-xs text-muted">
-                    E{pad2(ep.episode_number)}
-                  </span>
-                )}
-                {active && (
-                  <span className="absolute inset-0 flex items-center justify-center bg-black/45">
-                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white">
-                      <Play className="h-3 w-3 fill-black text-black" />
-                    </span>
-                  </span>
-                )}
-              </div>
-            </div>
-            {/* Two lines, not four. The number used to have a row of its own
-                above the title; it reads as one phrase with it — the same
-                "E27 · Stand Alone" the now-playing block uses — and a season of
-                sixty rows is a column you scroll past, not one you read. */}
-            <div className="min-w-0 flex-1 self-center">
-              <div className="flex items-baseline justify-between gap-2">
-                <p className="min-w-0 flex-1 truncate text-[13px] font-semibold leading-tight text-white">
-                  <span className={cn("tabular-nums", active ? "text-white" : "text-muted")}>E{pad2(ep.episode_number)}</span> ·{" "}
-                  {ep.name}
-                </p>
-                {isFinale && (
-                  <span className="shrink-0 rounded-full bg-white/10 px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-white/80">
-                    Finale
-                  </span>
-                )}
-                {air.label && (
-                  <span
-                    className={cn(
-                      "flex shrink-0 items-center gap-1 text-[11px] leading-tight",
-                      air.upcoming ? "font-medium text-white/75" : "text-muted",
-                    )}
-                  >
-                    <CalendarDays className="h-3 w-3" />
-                    {air.upcoming ? `Airs ${air.label}` : air.label}
-                  </span>
-                )}
-              </div>
-              {ep.overview && <p className="mt-1 truncate text-[11px] leading-snug text-muted">{ep.overview}</p>}
-            </div>
-          </button>
-        );
-      })}
     </div>
   );
 }
