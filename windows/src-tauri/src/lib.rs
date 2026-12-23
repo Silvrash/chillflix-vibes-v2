@@ -14,7 +14,7 @@
 //! between launches.
 
 use tauri::webview::NewWindowResponse;
-use tauri::{Theme, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Theme, Url, WebviewUrl, WebviewWindowBuilder};
 
 /// The deployment this window shows.
 const SITE: &str = "https://chillflixvibes.vercel.app";
@@ -28,6 +28,28 @@ const SITE: &str = "https://chillflixvibes.vercel.app";
 /// links — TMDB's page for a title, the source on GitHub — are the exceptions.
 const OPENS_OUTSIDE: &[&str] = &["themoviedb.org", "www.themoviedb.org", "github.com", "www.github.com"];
 
+/// The hosts the window itself may go to: the site, and TMDB for signing in,
+/// which sends the viewer there and back in this same window.
+const OPENS_INSIDE: &[&str] = &["chillflixvibes.vercel.app", "themoviedb.org", "www.themoviedb.org"];
+
+/// Whether an address is an ordinary web page on one of these hosts.
+///
+/// The scheme matters as much as the host. `file://github.com/share/x.exe` has
+/// an allowed host too, and the system would open it as a network file.
+fn is_web_page_on(url: &Url, hosts: &[&str]) -> bool {
+    url.scheme() == "https" && url.host_str().is_some_and(|host| hosts.contains(&host))
+}
+
+/// Whether the window may go to this address. An ad inside a player that sets
+/// `top.location` would otherwise replace the app, which has no Back button.
+///
+/// WebView2 asks only about the window's own page. The Mac's web view, used
+/// for test builds, asks about the frames inside it as well and doesn't say
+/// which it is asking about, so there nothing can be refused.
+fn may_navigate(url: &Url) -> bool {
+    !cfg!(windows) || url.as_str() == "about:blank" || is_web_page_on(url, OPENS_INSIDE)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -36,16 +58,17 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             // Built here rather than declared in tauri.conf.json so the
-            // new-window handler below can be attached — there is no
-            // configuration key for it.
+            // handlers below can be attached — there is no configuration key
+            // for them.
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(SITE.parse().expect("site url")))
                 .title("ChillFlixVibes")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(960.0, 600.0)
                 .theme(Some(Theme::Dark))
                 .center()
+                .on_navigation(may_navigate)
                 .on_new_window(|url, _features| {
-                    if OPENS_OUTSIDE.contains(&url.host_str().unwrap_or("")) {
+                    if is_web_page_on(&url, OPENS_OUTSIDE) {
                         let _ = tauri_plugin_opener::open_url(url.as_str(), None::<&str>);
                     }
                     NewWindowResponse::Deny
@@ -55,4 +78,29 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running ChillFlixVibes");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allowed(url: &str, hosts: &[&str]) -> bool {
+        is_web_page_on(&url.parse().expect("test url"), hosts)
+    }
+
+    #[test]
+    fn the_window_stays_on_the_site_and_sign_in() {
+        assert!(allowed("https://chillflixvibes.vercel.app/watch/tv/1399?season=1", OPENS_INSIDE));
+        assert!(allowed("https://www.themoviedb.org/auth/access?request_token=x", OPENS_INSIDE));
+        assert!(!allowed("https://ads.example/landing", OPENS_INSIDE));
+        assert!(!allowed("https://chillflixvibes.vercel.app.ads.example/", OPENS_INSIDE));
+        assert!(!allowed("http://chillflixvibes.vercel.app/", OPENS_INSIDE));
+    }
+
+    #[test]
+    fn only_web_pages_open_outside() {
+        assert!(allowed("https://github.com/Silvrash", OPENS_OUTSIDE));
+        assert!(!allowed("file://github.com/share/x.exe", OPENS_OUTSIDE));
+        assert!(!allowed("ms-settings://github.com/", OPENS_OUTSIDE));
+    }
 }
