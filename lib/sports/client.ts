@@ -1,5 +1,6 @@
 import "server-only";
 
+import { isLive } from "./fixtures";
 import type { Competition, Fixture, FixtureScore, FixtureTeam, MatchStatus, ScoreLine } from "./types";
 
 /**
@@ -95,6 +96,15 @@ export function isSportsConfigured(): boolean {
 
 type Params = Record<string, string | number | undefined | null>;
 
+class FootballDataError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 async function footballFetch<T>(path: string, params: Params, opts: { revalidate: number; tags: string[] }): Promise<T> {
   const token = process.env.FOOTBALL_DATA_TOKEN;
   if (!token) throw new Error("FOOTBALL_DATA_TOKEN is not configured on the server.");
@@ -129,7 +139,7 @@ async function footballFetch<T>(path: string, params: Params, opts: { revalidate
     // reading the logs that a revalidate window above is too short, not that
     // the upstream is down.
     const hint = res.status === 429 ? " — the free plan allows 10 requests a minute" : "";
-    throw new Error(`football-data request failed (${res.status}) for ${path}${reason}${hint}`);
+    throw new FootballDataError(res.status, `football-data request failed (${res.status}) for ${path}${reason}${hint}`);
   }
   return res.json() as Promise<T>;
 }
@@ -252,25 +262,29 @@ function addDays(date: Date, days: number): Date {
  * one day past that because `dateTo` is exclusive — verified, see the note at
  * the top of this file. Getting that wrong by one is invisible on a Tuesday and
  * loses a whole matchday on a Saturday.
+ *
+ * The request starts a day earlier than that: a match that kicked off at 23:00
+ * UTC is still being played after midnight, under yesterday's date. Of
+ * yesterday's matches only the ones still running are kept.
  */
-export function getFixtures(days = 1): Promise<Fixture[]> {
-  const today = new Date();
-  const dateFrom = isoDay(today);
-  const dateTo = isoDay(addDays(today, days));
+export async function getFixtures(days = 1): Promise<Fixture[]> {
+  const now = new Date();
+  const today = isoDay(now);
 
-  return footballFetch<unknown>(
+  const raw = await footballFetch<unknown>(
     "matches",
-    { dateFrom, dateTo },
+    { dateFrom: isoDay(addDays(now, -1)), dateTo: isoDay(addDays(now, days)) },
     {
       revalidate: LIVE_REVALIDATE,
       // Tagged by day rather than by range so that /api/revalidate can drop a
       // day's schedule without knowing which window produced it.
-      tags: ["football", "football-matches", `football-day-${dateFrom}`],
+      tags: ["football", "football-matches", `football-day-${today}`],
     },
-  ).then(readFixtures);
+  );
+  return readFixtures(raw).filter((fixture) => fixture.utcDate.slice(0, 10) >= today || isLive(fixture));
 }
 
-/** One fixture, by the id that appears in this section's URLs. */
+/** One fixture, by the id that appears in this section's URLs, or null when there is no such match. */
 export async function getFixture(id: number): Promise<Fixture | null> {
   const raw = await footballFetch<unknown>(
     `matches/${id}`,
@@ -281,7 +295,10 @@ export async function getFixture(id: number): Promise<Fixture | null> {
       revalidate: LIVE_REVALIDATE,
       tags: ["football", `football-match-${id}`],
     },
-  );
+  ).catch((error: unknown) => {
+    if (error instanceof FootballDataError && error.status === 404) return null;
+    throw error;
+  });
   return readFixture(raw);
 }
 

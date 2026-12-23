@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, MonitorPlay, Radio } from "lucide-react";
 import { StartWatchParty } from "@/components/party/StartWatchParty";
 import { WatchPartyPanel } from "@/components/party/WatchPartyPanel";
+import { ScheduleRefresh } from "./ScheduleRefresh";
 import { useWatchParty } from "@/lib/party/useWatchParty";
 import { usePlayerLink } from "@/lib/party/player-link";
 import { isPartyConfigured } from "@/lib/party/client";
@@ -84,12 +85,24 @@ export function FixtureWatchView({ fixture }: FixtureWatchViewProps) {
     live: true,
   });
 
+  const path = `/sports/${encodeURIComponent(fixture.competition.code || "football")}/${fixture.id}`;
+
+  // The id has to reach the URL: the panel's invite copies the address, and a
+  // reload reads the room back out of it.
+  const joinParty = useCallback(
+    (roomId: string) => {
+      setPartyId(roomId);
+      router.replace(`${path}?party=${encodeURIComponent(roomId)}`, { scroll: false });
+    },
+    [router, path],
+  );
+
   const leaveParty = useCallback(() => {
     setPartyId(null);
     // The id lives in the URL, so leaving has to take it out — otherwise a
     // reload walks straight back into the room that was just left.
-    router.replace(`/sports/${encodeURIComponent(fixture.competition.code || "football")}/${fixture.id}`);
-  }, [router, fixture]);
+    router.replace(path);
+  }, [router, path]);
 
   /* ---- render ----------------------------------------------------------- */
 
@@ -113,6 +126,10 @@ export function FixtureWatchView({ fixture }: FixtureWatchViewProps) {
 
   return (
     <div className="mx-auto max-w-[1600px] px-4 pb-16 pt-20 sm:px-6 lg:px-10">
+      {/* The clock and the live badge come from the server render. Nothing about
+          a match that is over changes any more. */}
+      {(phase === "live" || phase === "upcoming") && <ScheduleRefresh />}
+
       <Link
         href="/sports"
         className="mb-3 inline-flex items-center gap-1.5 text-[13px] font-medium text-muted transition-colors hover:text-white"
@@ -158,7 +175,7 @@ export function FixtureWatchView({ fixture }: FixtureWatchViewProps) {
 
           {!partyId && isPartyConfigured() && (
             <div className="mt-2">
-              <StartWatchParty media={subject} onStarted={(roomId) => setPartyId(roomId)} live />
+              <StartWatchParty media={subject} onStarted={joinParty} live />
             </div>
           )}
         </div>
@@ -188,9 +205,9 @@ function EmptyPlayerSlot() {
       <p className="text-sm font-semibold">No player configured</p>
       <p className="max-w-md text-[13px] leading-relaxed text-muted">
         The schedule, scores and the watch party all work — this deployment just has no video source for football yet. Set{" "}
-        <code className="rounded bg-white/10 px-1 py-0.5 text-[11px] text-white/80">NEXT_PUBLIC_SPORTS_EMBED_TEMPLATE</code> to
-        an embed URL containing <code className="rounded bg-white/10 px-1 py-0.5 text-[11px] text-white/80">{"{fixture}"}</code>{" "}
-        and this frame will use it.
+        <code className="rounded bg-white/10 px-1 py-0.5 text-[11px] text-white/80">NEXT_PUBLIC_SPORTS_EMBED_TEMPLATE</code> to an
+        embed URL containing <code className="rounded bg-white/10 px-1 py-0.5 text-[11px] text-white/80">{"{fixture}"}</code> and
+        this frame will use it.
       </p>
       <p className="flex items-center gap-1.5 text-[11px] text-muted">
         <Radio className="h-3 w-3" />

@@ -1,3 +1,5 @@
+import { infiniteQueryOptions } from "@tanstack/react-query";
+import { tmdbGetFn } from "./client";
 import { deleteMutation, getQuery, postMutation, putMutation } from "./hooks";
 import type { MediaType, Movie, TrendingItem, TVShow } from "./queries";
 
@@ -63,16 +65,7 @@ export const getWatchlistTvQuery = getQuery<PagedResults<TVShow>, { account_id: 
 );
 
 export const GetFavoriteMoviesQueryKey = "/account/[account_id]/favorite/movies";
-export const getFavoriteMoviesQuery = getQuery<PagedResults<Movie>, { account_id: number; sort_by?: string; page?: number }>(
-  GetFavoriteMoviesQueryKey,
-  ACCOUNT_PROXY,
-);
-
 export const GetFavoriteTvQueryKey = "/account/[account_id]/favorite/tv";
-export const getFavoriteTvQuery = getQuery<PagedResults<TVShow>, { account_id: number; sort_by?: string; page?: number }>(
-  GetFavoriteTvQueryKey,
-  ACCOUNT_PROXY,
-);
 
 /**
  * Both writes are POST with a boolean, not separate add/remove verbs — TMDB
@@ -92,16 +85,31 @@ export const setFavoriteMutation = postMutation<
 >(SetFavoriteKey, ACCOUNT_PROXY);
 
 export const GetRatedMoviesQueryKey = "/account/[account_id]/rated/movies";
-export const getRatedMoviesQuery = getQuery<PagedResults<Movie>, { account_id: number; sort_by?: string; page?: number }>(
-  GetRatedMoviesQueryKey,
-  ACCOUNT_PROXY,
-);
-
 export const GetRatedTvQueryKey = "/account/[account_id]/rated/tv";
-export const getRatedTvQuery = getQuery<PagedResults<TVShow>, { account_id: number; sort_by?: string; page?: number }>(
-  GetRatedTvQueryKey,
-  ACCOUNT_PROXY,
-);
+
+/**
+ * A whole collection, newest first, a page at a time. TMDB answers twenty titles
+ * to a page and has no way to ask for more.
+ *
+ * `path` is one of the watchlist, favourite or rated keys above. The key starts
+ * with it, so clearing `ACCOUNT_QUERY_KEYS` reaches these too, and ends in a
+ * marker of its own because the home page's watchlist row holds the plain first
+ * page under the same path: the two shapes must never share an entry.
+ */
+export function accountPagesQuery<T extends Movie | TVShow>(path: string, accountId: number) {
+  const variables = { account_id: accountId, sort_by: "created_at.desc" };
+  return infiniteQueryOptions({
+    queryKey: [path, variables, "pages"],
+    queryFn: ({ signal, pageParam }) =>
+      tmdbGetFn<PagedResults<T>, typeof variables & { page: number }>(path, {
+        signal,
+        variables: { ...variables, page: pageParam },
+        baseUrl: ACCOUNT_PROXY,
+      }),
+    initialPageParam: 1,
+    getNextPageParam: (last) => (last.page < last.total_pages ? last.page + 1 : undefined),
+  });
+}
 
 /**
  * Rating is the one account write with two verbs: POST sets a score, DELETE

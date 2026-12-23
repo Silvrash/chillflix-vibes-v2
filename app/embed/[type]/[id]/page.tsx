@@ -9,7 +9,7 @@ import {
   resolveChainEpisode,
   type StreamServer,
 } from "@/lib/streaming/vidsrc";
-import { MediaType, type TVDetails } from "@/lib/tmdb/queries";
+import { MediaType, type SeasonDetails, type TVDetails } from "@/lib/tmdb/queries";
 import { getDetails } from "@/lib/tmdb/server";
 
 /**
@@ -68,12 +68,19 @@ export const metadata: Metadata = {
  */
 const LEGACY_SLOT_IDS = ["main", "alternate", "backup"];
 
+/**
+ * One player under two ids. megaplay is addressed by MAL id where a show has
+ * one and by AniList id where it doesn't, and the lineup holds whichever it
+ * built. The native apps can't know which that was, so either id finds it.
+ */
+const SAME_PLAYER: Record<string, string> = { megaplay: "megaplay-mal", "megaplay-mal": "megaplay" };
+
 interface EmbedPageProps {
   params: { type: string; id: string };
   searchParams: {
     season?: string;
     episode?: string;
-    /** Provider id — "vidlink", "vidsrc-embed", "vidsrc-to", "vidnest". Preferred. */
+    /** Provider id, as named in lib/streaming/vidsrc.ts — "vidlink", "zokoanime", "vidnest". Preferred. */
     player?: string;
     /** Legacy: index into the player lineup. Kept so older builds keep working. */
     server?: string;
@@ -165,7 +172,8 @@ function clampToLineup(position: number, servers: StreamServer[]) {
  */
 function requestedIndex(servers: StreamServer[], player: string | undefined, server: string | undefined) {
   if (player !== undefined) {
-    const provider = servers.findIndex((entry) => entry.id === player);
+    const exact = servers.findIndex((entry) => entry.id === player);
+    const provider = exact >= 0 ? exact : servers.findIndex((entry) => entry.id === SAME_PLAYER[player]);
     return provider >= 0 ? provider : clampToLineup(LEGACY_SLOT_IDS.indexOf(player), servers);
   }
   return clampToLineup(parseInt(server ?? "", 10), servers);
@@ -185,14 +193,21 @@ async function resolveAnimePosition(tmdbId: number, anilistId: number, season: n
   try {
     // Only a show TMDB files across several seasons needs its episode counts
     // fetched; one season means the TMDB episode is already the absolute one.
-    const seasons = season > 1 ? (await getDetails<TVDetails>(MediaType.tv, tmdbId)).seasons : undefined;
-    const chain = await getAnimeChain(anilistId);
-    const absolute = absoluteEpisode(seasons, season, episode);
+    // The season's own list comes in the same answer, for its first number.
+    const list = `season/${season}` as const;
+    type WithSeason = TVDetails & Partial<Record<typeof list, SeasonDetails>>;
+    const details = season > 1 ? await getDetails<WithSeason>(MediaType.tv, tmdbId, list) : undefined;
+    const { chain } = await getAnimeChain(anilistId);
+    const absolute = absoluteEpisode(details?.seasons, season, episode, details?.[list]?.episodes?.[0]?.episode_number);
     // `addressable` rides along because the chain is already in hand here and
     // fetching it twice to ask one more question of it would be wasteful. See
     // `chainCanAddress`: it is what keeps an episode past the end of the run
     // off a player that would answer with the wrong season's episode.
-    return { position: resolveChainEpisode(chain, absolute) ?? undefined, addressable: chainCanAddress(chain, absolute) };
+    return {
+      position: resolveChainEpisode(chain, absolute) ?? undefined,
+      addressable: chainCanAddress(chain, absolute),
+      malId: chain[0]?.malId,
+    };
   } catch {
     return undefined;
   }
@@ -207,6 +222,9 @@ export default async function EmbedPage({ params, searchParams }: EmbedPageProps
 
   const anime = anilistId && type === MediaType.tv ? await resolveAnimePosition(id, anilistId, season, episode) : undefined;
   const animeEpisode = anime?.position;
+  // A film has no position to resolve, but ZokoAnime is addressed by MAL id and
+  // the chain is where that comes from, for a film as much as for a series.
+  const malId = anilistId && type === MediaType.movie ? (await getAnimeChain(anilistId)).chain[0]?.malId : anime?.malId;
 
   // Same lineups as the watch page: anime leads with ZokoAnime, movies use the
   // two most reliable players, other TV gets the full list.
@@ -214,7 +232,7 @@ export default async function EmbedPage({ params, searchParams }: EmbedPageProps
   // a failed lookup leaves the fallback exactly as it was.
   const servers =
     anilistId && (anime?.addressable ?? true)
-      ? getAnimeServers(anilistId, animeEpisode)
+      ? getAnimeServers(anilistId, animeEpisode, malId)
       : type === MediaType.tv
         ? STREAM_SERVERS
         : MOVIE_SERVERS;

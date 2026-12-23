@@ -190,6 +190,12 @@ function edgeEpisodeNumber(episodes: Episode[], edge: "first" | "last") {
   return edge === "first" ? Math.min(...numbers) : Math.max(...numbers);
 }
 
+/** Whether an episode number is listed with an air date still to come. An undated one counts as out, as in the grid. */
+function isUnaired(episodes: Episode[], episodeNumber: number) {
+  const listed = episodes.find((ep) => ep.episode_number === episodeNumber);
+  return episodeAirInfo(listed?.air_date).upcoming;
+}
+
 interface WatchViewProps {
   id: number;
   type: MediaType;
@@ -255,6 +261,11 @@ export function WatchView({ id, type }: WatchViewProps) {
   const readRememberedServer = useCallback(() => getPreferredServer(type, id), [type, id]);
   const rememberedServer = useStoredValuePerView(readRememberedServer, `${type}-${id}-player`);
   const [chosenServer, setChosenServer] = useState<string | null>(null);
+  // Where the page moved by itself when a player turned out to be dead. Kept
+  // apart from the viewer's own choice and stamped with what it was made for: a
+  // player missing one episode says nothing about the next, and stored as a
+  // choice it switched the fallback off for the rest of the visit.
+  const [fallbackServer, setFallbackServer] = useState<{ key: string; id: string } | null>(null);
 
   // The write path for a move: an episode picked, a season switched, prev/next,
   // auto-advance. (The player gate writes too — see `releasePosition` — and for
@@ -348,6 +359,8 @@ export function WatchView({ id, type }: WatchViewProps) {
     [isTv, id],
   );
   const seasonDetails = useQuery(seasonQueryOptions(season));
+  // Says whether this season's numbers start over or carry on; see `absoluteEpisode`.
+  const firstEpisode = seasonDetails.data?.episodes?.[0]?.episode_number;
   // Infinite variants so this shares the SAME cache shape as the detail page's
   // recommendation rails (same query key) — mixing a plain + infinite query on
   // one key corrupts the cache and crashes on back-navigation.
@@ -431,9 +444,9 @@ export function WatchView({ id, type }: WatchViewProps) {
    */
   const animeEpisode = useMemo(() => {
     if (!isTv || !anilistId) return undefined;
-    const absolute = absoluteEpisode(tv.data?.seasons, season, episode);
+    const absolute = absoluteEpisode(tv.data?.seasons, season, episode, firstEpisode);
     return resolveChainEpisode(animeId.data?.chain, absolute) ?? undefined;
-  }, [isTv, anilistId, tv.data?.seasons, season, episode, animeId.data?.chain]);
+  }, [isTv, anilistId, tv.data?.seasons, season, episode, firstEpisode, animeId.data?.chain]);
 
   /**
    * Whether the AniList-keyed players can address this episode at all — see
@@ -442,9 +455,9 @@ export function WatchView({ id, type }: WatchViewProps) {
    */
   const animeAddressable = useMemo(() => {
     if (!isTv) return true;
-    const absolute = absoluteEpisode(tv.data?.seasons, season, episode);
+    const absolute = absoluteEpisode(tv.data?.seasons, season, episode, firstEpisode);
     return chainCanAddress(animeId.data?.chain, absolute);
-  }, [isTv, tv.data?.seasons, season, episode, animeId.data?.chain]);
+  }, [isTv, tv.data?.seasons, season, episode, firstEpisode, animeId.data?.chain]);
 
   // What the season control can offer. Gating the control on the options
   // themselves shows it whenever there is somewhere else to go, and hides it
@@ -480,9 +493,16 @@ export function WatchView({ id, type }: WatchViewProps) {
   // E01 is the exception in the other direction: nothing can be numbered below
   // it, so Prev is honestly disabled there whether or not the list has landed.
   const hasPreviousEpisode = knownEpisodes ? adjacentEpisodeNumber(episodes, episode, "previous") !== undefined : episode > 1;
-  const hasNextEpisode = knownEpisodes ? adjacentEpisodeNumber(episodes, episode, "next") !== undefined : true;
+  const nextEpisodeNumber = adjacentEpisodeNumber(episodes, episode, "next");
+  // An episode with its air date still ahead is listed but plays nowhere, so the
+  // walk ends in front of it, and in front of a season that has not begun.
+  const nextIsUnaired = nextEpisodeNumber !== undefined && isUnaired(episodes, nextEpisodeNumber);
+  const hasNextEpisode = !knownEpisodes || nextEpisodeNumber !== undefined;
+  const nextSeasonUnaired = episodeAirInfo(
+    tv.data?.seasons?.find((entry) => entry.season_number === nextSeasonNumber)?.air_date,
+  ).upcoming;
   const atFirstEpisode = !hasPreviousEpisode && previousSeasonNumber === undefined;
-  const atLastEpisode = !hasNextEpisode && nextSeasonNumber === undefined;
+  const atLastEpisode = nextIsUnaired || (!hasNextEpisode && (nextSeasonNumber === undefined || nextSeasonUnaired));
 
   // Season-completion / next-season status (shown beneath the episode list).
   const lastEpisode = episodes[episodes.length - 1];
@@ -646,6 +666,7 @@ export function WatchView({ id, type }: WatchViewProps) {
     if (!withinSeason) return;
     const nextInSeason = adjacentEpisodeNumber(withinSeason, from.episode, direction);
     if (nextInSeason !== undefined) {
+      if (direction === "next" && isUnaired(withinSeason, nextInSeason)) return;
       moveTo(from.season, nextInSeason);
       return;
     }
@@ -653,7 +674,9 @@ export function WatchView({ id, type }: WatchViewProps) {
     if (neighbouringSeason === undefined) return;
     const acrossBoundary = await episodeListOf(neighbouringSeason);
     if (!acrossBoundary) return;
-    moveTo(neighbouringSeason, edgeEpisodeNumber(acrossBoundary, direction === "previous" ? "last" : "first"));
+    const landing = edgeEpisodeNumber(acrossBoundary, direction === "previous" ? "last" : "first");
+    if (direction === "next" && isUnaired(acrossBoundary, landing)) return;
+    moveTo(neighbouringSeason, landing);
   }
 
   function goToPreviousEpisode() {
@@ -711,7 +734,9 @@ export function WatchView({ id, type }: WatchViewProps) {
   // vidsrc.to on the shorter movie lineup — and then the main player is what
   // plays. Same rule as `/embed` and the TV app, so a preference resolves to the
   // same provider whichever of the three the viewer opened the title in.
-  const server = servers[serverIndexById(servers, chosenServer ?? rememberedServer)];
+  const playingKey = `${type}:${id}:${season}:${episode}`;
+  const fallbackId = fallbackServer?.key === playingKey ? fallbackServer.id : null;
+  const server = servers[serverIndexById(servers, chosenServer ?? fallbackId ?? rememberedServer)];
 
   // The provider's frame, handed up by <Player>, and the two things a party can
   // do with it: read where it is, and move it. Everything a party cannot do
@@ -807,18 +832,19 @@ export function WatchView({ id, type }: WatchViewProps) {
     [isTv, id, season, episode, startAt],
   );
 
-  // Leave a player that is never going to play. `setChosenServer` rather than
-  // `selectServer`: this is not the viewer's choice and must not be written to
-  // their preference, or one title's dead player would follow them to the next.
+  // Leave a player that is never going to play. Not through `selectServer`: this
+  // is not the viewer's choice and must not be written to their preference, or
+  // one title's dead player would follow them to the next.
   useLivePlayerFallback({
     frame,
     servers,
     server,
     src,
-    // Only while this page is showing a player the viewer did not pick.
-    enabled: chosenServer === null,
+    // Only while this page is showing a player the viewer did not pick, and
+    // only once for the episode on screen.
+    enabled: chosenServer === null && fallbackId === null,
     linkFor,
-    onFallback: setChosenServer,
+    onFallback: (serverId) => setFallbackServer({ key: playingKey, id: serverId }),
   });
 
   const recs = (((isTv ? tvRecs.data : movieRecs.data)?.pages ?? []) as { results: (Movie | TVShow)[] }[]).flatMap(

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -62,6 +62,13 @@ export function AccountListDetail({ listId }: { listId: number }) {
   const name = list.data?.name ?? "List";
   const items = list.data?.results ?? [];
   const totalPages = list.data?.total_pages ?? 1;
+
+  // Taking the last title off the last page removes that page, and an empty page
+  // past the end reads as an empty list.
+  const lastPage = list.data ? Math.max(1, totalPages) : undefined;
+  useEffect(() => {
+    if (lastPage !== undefined && page > lastPage) setPage(lastPage);
+  }, [page, lastPage]);
 
   return (
     <AccountPageShell

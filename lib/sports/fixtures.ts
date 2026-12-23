@@ -105,8 +105,17 @@ export function timeUntilKickoff(utcDate: string, now: number = Date.now()): str
     return rest ? `in ${hours}h ${rest}m` : `in ${hours}h`;
   }
 
-  const days = Math.round(hours / 24);
+  // Counted in the viewer's calendar days, not in blocks of 24 hours: 37 hours
+  // from Monday morning is still tomorrow evening.
+  const days = Math.round((startOfDay(kickoff) - startOfDay(now)) / 86_400_000);
+  // Only on the night the clocks go back, when a day is 25 hours long.
+  if (days < 1) return `in ${hours}h`;
   return days === 1 ? "tomorrow" : `in ${days} days`;
+}
+
+/** Local midnight of the day a moment falls on. */
+function startOfDay(time: number): number {
+  return new Date(time).setHours(0, 0, 0, 0);
 }
 
 /**

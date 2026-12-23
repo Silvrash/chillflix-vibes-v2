@@ -341,13 +341,23 @@ export interface AnimePosition {
  * Season 0 is the specials season and sits outside the numbered run entirely:
  * there is no absolute position for a special, so its episode is returned
  * untouched and `resolveChainEpisode` is left to decline it.
+ *
+ * Some long runs are already numbered this way. One Piece season 22 is episodes
+ * 1089 to 1155, not 1 to 67, and adding the earlier seasons to that asked the
+ * players for episode 2243. `firstEpisode`, the number the season's own list
+ * starts at, tells the two apart. Without it, a number larger than the season
+ * is long can only be one that carries on.
  */
 export function absoluteEpisode(
   seasons: { season_number: number; episode_count: number }[] | undefined,
   season: number,
   episode: number,
+  firstEpisode?: number,
 ): number {
   if (season <= 1 || !seasons?.length) return episode;
+  const length = seasons.find((entry) => entry.season_number === season)?.episode_count ?? 0;
+  const carriesOn = firstEpisode !== undefined ? firstEpisode > 1 : length > 0 && episode > length;
+  if (carriesOn) return episode;
   const before = seasons
     .filter((entry) => entry.season_number >= 1 && entry.season_number < season)
     .reduce((total, entry) => total + (entry.episode_count || 0), 0);

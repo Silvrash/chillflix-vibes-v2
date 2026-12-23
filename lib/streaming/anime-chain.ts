@@ -123,98 +123,134 @@ interface AniZipEpisode {
  * Frieren), and the alternative for an irregular one is a pair of numbers that
  * is confidently wrong; returning nothing instead leaves the viewer's own
  * season and episode in place, which is where this started.
+ *
+ * Throws when ani.zip fails, like every lookup here: the answers below are kept
+ * for a week, and an outage is not an answer. A 404 is one — no row for this entry.
  */
 async function fetchTvdbRange(anilistId: number): Promise<{ tvdbSeason?: number; tvdbStart?: number }> {
-  try {
-    const res = await fetch(`https://api.ani.zip/mappings?anilist_id=${anilistId}`, {
-      next: { revalidate: WEEK },
-    });
-    if (!res.ok) return {};
+  const res = await fetch(`https://api.ani.zip/mappings?anilist_id=${anilistId}`, {
+    next: { revalidate: WEEK },
+  });
+  if (res.status === 404) return {};
+  if (!res.ok) throw new Error(`ani.zip answered ${res.status}`);
 
-    const episodes: Record<string, AniZipEpisode> = (await res.json())?.episodes ?? {};
-    const numbered = Object.entries(episodes)
-      .filter(([key]) => /^\d+$/.test(key))
-      .map(([key, value]) => ({ local: Number(key), season: value?.seasonNumber, episode: value?.episodeNumber }))
-      .filter((entry) => typeof entry.season === "number" && typeof entry.episode === "number")
-      .sort((a, b) => a.local - b.local);
+  const episodes: Record<string, AniZipEpisode> = (await res.json())?.episodes ?? {};
+  const numbered = Object.entries(episodes)
+    .filter(([key]) => /^\d+$/.test(key))
+    .map(([key, value]) => ({ local: Number(key), season: value?.seasonNumber, episode: value?.episodeNumber }))
+    .filter((entry) => typeof entry.season === "number" && typeof entry.episode === "number")
+    .sort((a, b) => a.local - b.local);
 
-    const first = numbered[0];
-    if (!first) return {};
+  const first = numbered[0];
+  if (!first) return {};
 
-    // Every episode in the same season, and numbered one after another from the
-    // first — the shape `tvdbSeason` + `tvdbStart` can actually express.
-    const regular = numbered.every(
-      (entry, index) => entry.season === first.season && entry.episode === (first.episode as number) + index,
-    );
-    return regular ? { tvdbSeason: first.season as number, tvdbStart: first.episode as number } : {};
-  } catch {
-    return {};
-  }
+  // Every episode in the same season, and numbered one after another from the
+  // first — the shape `tvdbSeason` + `tvdbStart` can actually express.
+  const regular = numbered.every(
+    (entry, index) => entry.season === first.season && entry.episode === (first.episode as number) + index,
+  );
+  return regular ? { tvdbSeason: first.season as number, tvdbStart: first.episode as number } : {};
 }
 
-/** One entry, and the id of the entry that continues it. `null` when AniList cannot be reached. */
+/**
+ * One AniList entry, or `null` where AniList has none by that id — it answers
+ * 404 for those. Throws on everything else that is not an answer, which is what
+ * keeps a rate limit out of the week-long caches below.
+ */
+async function fetchMedia(query: string, id: number): Promise<AniListMedia | null> {
+  const res = await fetch(ANILIST_ENDPOINT, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json", "user-agent": USER_AGENT },
+    body: JSON.stringify({ query, variables: { id } }),
+    cache: "no-store",
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`AniList answered ${res.status}`);
+  return (await res.json())?.data?.Media ?? null;
+}
+
+/** One entry, and the id of the entry that continues it. */
 async function fetchEntry(
   anilistId: number,
 ): Promise<{ episodes: number; malId: number | null; sequelId: number | null } | null> {
-  try {
-    const res = await fetch(ANILIST_ENDPOINT, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json",
-        "user-agent": USER_AGENT,
-      },
-      body: JSON.stringify({ query: CHAIN_QUERY, variables: { id: anilistId } }),
-      cache: "no-store",
-    });
-    if (!res.ok) return null;
+  const media = await fetchMedia(CHAIN_QUERY, anilistId);
+  if (!media) return null;
 
-    const media: AniListMedia | null = (await res.json())?.data?.Media ?? null;
-    if (!media) return null;
+  const sequel = (media.relations?.edges ?? [])?.find(
+    (edge) => edge?.relationType === "SEQUEL" && edge.node?.type === "ANIME" && CHAIN_FORMATS.has(edge.node?.format ?? ""),
+  );
+  return { episodes: media.episodes ?? 0, malId: media.idMal ?? null, sequelId: sequel?.node?.id ?? null };
+}
 
-    const sequel = (media.relations?.edges ?? [])?.find(
-      (edge) => edge?.relationType === "SEQUEL" && edge.node?.type === "ANIME" && CHAIN_FORMATS.has(edge.node?.format ?? ""),
-    );
-    return { episodes: media.episodes ?? 0, malId: media.idMal ?? null, sequelId: sequel?.node?.id ?? null };
-  } catch {
-    return null;
+/** Carries what was walked before a lookup failed out past the cache, which stores nothing that throws. */
+class IncompleteChainError extends Error {
+  constructor(readonly chain: AnimeChainEntry[]) {
+    super("The anime chain could not be read to its end");
   }
 }
 
 /**
- * The run that starts at `rootAnilistId`, in order, each entry with its episode
- * count. The root alone when it has no sequel, and an empty list when AniList
- * cannot be reached — callers treat that as "no remapping" rather than as an
- * error, which leaves them exactly where they were before this existed.
- *
  * GraphQL is POST, which Next's Data Cache does not store, so the memoising is
  * done here instead: a cour that has finished airing does not change length, so
  * a week is a conservative life for it.
  */
-export const getAnimeChain = unstable_cache(
+const readWholeChain = unstable_cache(
   async (rootAnilistId: number): Promise<AnimeChainEntry[]> => {
     const chain: AnimeChainEntry[] = [];
     const seen = new Set<number>();
     let current: number | null = rootAnilistId;
+    let complete = true;
 
     while (current && !seen.has(current) && chain.length < MAX_CHAIN_LENGTH) {
       seen.add(current);
-      const entry = await fetchEntry(current);
-      // A chain that breaks halfway is still worth what was walked: the early
-      // episodes map correctly and the later ones fall back, which beats
-      // discarding a good prefix because the tail could not be reached.
-      if (!entry) break;
-      chain.push({ anilistId: current, episodes: entry.episodes, malId: entry.malId });
-      current = entry.sequelId;
+      try {
+        const entry = await fetchEntry(current);
+        if (!entry) break;
+        chain.push({ anilistId: current, episodes: entry.episodes, malId: entry.malId });
+        current = entry.sequelId;
+      } catch {
+        complete = false;
+        break;
+      }
     }
 
     // Independent of one another, so one round trip rather than one per cour.
-    const tvdb = await Promise.all(chain.map((entry) => fetchTvdbRange(entry.anilistId)));
-    return chain.map((entry, index) => ({ ...entry, ...tvdb[index] }));
+    const tvdb = await Promise.all(
+      chain.map((entry) =>
+        fetchTvdbRange(entry.anilistId).catch(() => {
+          complete = false;
+          return {};
+        }),
+      ),
+    );
+    const read = chain.map((entry, index) => ({ ...entry, ...tvdb[index] }));
+    if (!complete) throw new IncompleteChainError(read);
+    return read;
   },
-  ["anime-chain"],
+  // Versioned because the answers outlive a deploy: the empty and half-walked
+  // chains stored when a failure still counted as an answer would otherwise be
+  // served for the rest of their week.
+  ["anime-chain", "v2"],
   { revalidate: WEEK, tags: ["anime-chain"] },
 );
+
+/**
+ * The run that starts at `rootAnilistId`, in order, each entry with its episode
+ * count. The root alone when it has no sequel.
+ *
+ * Never throws. A chain that breaks halfway is still worth what was walked: the
+ * early episodes map correctly and the later ones fall back, which beats
+ * discarding a good prefix because the tail could not be reached. `complete`
+ * says which of the two this is, so a caller that caches its own answer can
+ * leave a partial one out.
+ */
+export async function getAnimeChain(rootAnilistId: number): Promise<{ chain: AnimeChainEntry[]; complete: boolean }> {
+  try {
+    return { chain: await readWholeChain(rootAnilistId), complete: true };
+  } catch (error) {
+    return { chain: error instanceof IncompleteChainError ? error.chain : [], complete: false };
+  }
+}
 
 /**
  * The formats a numbered run is told in. A SPECIAL, an OVA or a MOVIE is not
@@ -260,41 +296,28 @@ const PARENT_RELATIONS = ["PARENT", "ALTERNATIVE", "SIDE_STORY"];
  * one run, nothing is returned and the caller keeps what ani.zip said — still
  * wrong, but wrong in the way it already was, rather than newly and invisibly
  * wrong in a different one.
+ *
+ * Throws when AniList cannot be reached, for the reason `findByNativeTitle` does.
  */
 export const getMainEntry = unstable_cache(
   async (anilistId: number): Promise<number | null> => {
-    try {
-      const res = await fetch(ANILIST_ENDPOINT, {
-        method: "POST",
-        headers: { "content-type": "application/json", accept: "application/json", "user-agent": USER_AGENT },
-        body: JSON.stringify({ query: RELATIONS_QUERY, variables: { id: anilistId } }),
-        cache: "no-store",
-      });
-      if (!res.ok) return null;
-
-      const media: AniListMedia | null = (await res.json())?.data?.Media ?? null;
-      if (!media) return null;
-
-      const edges = media.relations?.edges ?? [];
-      for (const relation of PARENT_RELATIONS) {
-        const runs = edges.filter(
-          (edge) =>
-            edge?.relationType === relation &&
-            edge.node?.type === "ANIME" &&
-            RUN_FORMATS.has(edge.node?.format ?? "") &&
-            edge.node?.id !== anilistId,
-        );
-        // Exactly one, or it is a guess. Two alternatives of a show are two
-        // different runs and nothing here can say which the viewer meant.
-        if (runs.length === 1) return runs[0].node?.id ?? null;
-        if (runs.length > 1) return null;
-      }
-      return null;
-    } catch {
-      return null;
+    const edges = (await fetchMedia(RELATIONS_QUERY, anilistId))?.relations?.edges ?? [];
+    for (const relation of PARENT_RELATIONS) {
+      const runs = edges.filter(
+        (edge) =>
+          edge?.relationType === relation &&
+          edge.node?.type === "ANIME" &&
+          RUN_FORMATS.has(edge.node?.format ?? "") &&
+          edge.node?.id !== anilistId,
+      );
+      // Exactly one, or it is a guess. Two alternatives of a show are two
+      // different runs and nothing here can say which the viewer meant.
+      if (runs.length === 1) return runs[0].node?.id ?? null;
+      if (runs.length > 1) return null;
     }
+    return null;
   },
-  ["anime-main-entry"],
+  ["anime-main-entry", "v2"],
   { revalidate: WEEK, tags: ["anime-chain"] },
 );
 

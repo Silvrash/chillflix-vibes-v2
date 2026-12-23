@@ -162,15 +162,6 @@ export function clearCookie(response: NextResponse, name: string): void {
 }
 
 /**
- * Where to land after approval.
- *
- * TMDB sends the viewer back with whatever `redirect_to` was minted with, but
- * the path we resume to is our own and arrives from a cookie we wrote — so the
- * only real risk is a stale or hand-edited value. A bare `/` is the safe floor,
- * and `//host` is rejected because a protocol-relative URL is an open redirect
- * wearing the shape of a path.
- */
-/**
  * The session as the cookie would carry it, for handing to a native app. It is
  * the same sealed blob the browser gets — opaque, AES-GCM, keyed by the server
  * secret — so the app holds nothing the cookie does not, and the `/api/account`
@@ -180,7 +171,27 @@ export function sealSession(session: AccountSession): string | undefined {
   return seal(session);
 }
 
+/** Never a real host: only what a return path is resolved against, to see if it stays put. */
+const RETURN_BASE = "http://return.invalid";
+
+/**
+ * Where to land after approval.
+ *
+ * The value comes from the login link's own query string, so anybody can write
+ * it. It is parsed rather than inspected, because what counts is where a URL
+ * parser ends up: `//host`, `/\host` and a slash followed by a tab all look like
+ * paths and all resolve to another site. Whatever leaves the base is dropped for
+ * `/`, and what stays is handed back as the parser read it.
+ */
 export function safeReturnTo(value: string | undefined): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//")) return "/";
-  return value;
+  if (!value?.startsWith("/")) return "/";
+  try {
+    const url = new URL(value, RETURN_BASE);
+    if (url.origin !== RETURN_BASE) return "/";
+    const path = `${url.pathname}${url.search}${url.hash}`;
+    // `/.//host` stays on the base and still comes back as `//host`.
+    return path.startsWith("//") ? "/" : path;
+  } catch {
+    return "/";
+  }
 }

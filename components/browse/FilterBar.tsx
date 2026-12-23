@@ -444,17 +444,28 @@ function Chip({
   badge?: string;
   icon?: ReactNode;
 }) {
-  return (
-    <span
-      className={cn(
-        "flex items-center gap-1 rounded-xl border border-white/10 bg-white/10 px-3 py-1.5 text-xs font-medium text-accent",
-        onClick && "cursor-pointer",
-      )}
-      onClick={onClick}
-    >
+  const className =
+    "flex items-center gap-1 rounded-xl border border-white/10 bg-white/10 px-3 py-1.5 text-xs font-medium text-accent";
+  const body = (
+    <>
       {icon}
       {label}
       {badge && <span className="rounded-lg bg-white/15 px-1.5 py-0.5 text-[11px] font-semibold text-white">{badge}</span>}
+    </>
+  );
+
+  // A real button, or neither Tab nor the TV remote can land on it.
+  if (onClick) {
+    return (
+      <button type="button" onClick={onClick} className={className}>
+        {body}
+      </button>
+    );
+  }
+
+  return (
+    <span className={className}>
+      {body}
       {onRemove && (
         <button type="button" aria-label={`Remove ${label}`} onClick={onRemove} className="text-accent/70 hover:text-white">
           <X className="h-3 w-3" />

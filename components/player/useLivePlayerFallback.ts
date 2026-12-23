@@ -49,15 +49,15 @@ import type { StreamServer } from "@/lib/streaming/vidsrc";
  *    autoplay leaves a perfectly healthy player silent, and moving someone off
  *    a working player would be a worse bug than the one being fixed. Once they
  *    have clicked, silence for ten seconds means it is not going to play.
- *  - It moves at most once, and never from a player that has not proven itself
+ *  - It moves at most once per episode, and never from a player that has not proven itself
  *    dead. A silent provider cannot prove that, so landing on one ends it.
  *  - It never overrules a choice. It acts only while the selection is the one
  *    the page made for the viewer — the lineup's first pill, or the provider
  *    they preferred last time, which is a standing preference and not a
  *    judgement about this title. The moment they pick a pill themselves it
- *    stops, for good, on that page. That also means it can fire at most once:
- *    switching sets the very choice that disables it, so there is no way to be
- *    bounced between two players.
+ *    stops, for good, on that page. The page also turns it off for the episode
+ *    it has just moved, so there is no way to be bounced between two players;
+ *    the next episode starts from the usual player and gets a verdict of its own.
  *
  * The cost in the ordinary case is nothing: a player that works answers inside
  * half a second, the grace period ends there, and no probe frame is ever built.
@@ -158,8 +158,8 @@ interface Options {
   /** The current source; a change in it restarts the question. */
   src: string | null;
   /**
-   * False once the viewer has picked a player themselves — see the fourth rule
-   * above. Nothing is watched, probed or switched while this is false.
+   * False once the viewer has picked a player themselves, and once this has
+   * already moved the episode on screen — see the rules above. Nothing is watched, probed or switched while this is false.
    */
   enabled: boolean;
   /** The same URL this page would build for any other server in the lineup. */

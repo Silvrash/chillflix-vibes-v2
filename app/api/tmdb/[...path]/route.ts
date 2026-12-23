@@ -15,6 +15,29 @@ function cachePolicyFor(path: string): { sMaxAge: number; swr: number } {
   return { sMaxAge: 86400, swr: 604800 }; // details, genre, configuration, etc.
 }
 
+/** Everything a TMDB path is made of: words, numeric ids, IMDb ids. No dots, slashes or escapes. */
+const PLAIN_SEGMENT = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * Paths that answer about the token's owner rather than about a title.
+ *
+ * This route authenticates every request as the site and lets the CDN keep the
+ * answer, so one of these would publish the owner's own account. The signed-in
+ * features have a route of their own: `app/api/account/tmdb/[...path]`.
+ */
+const PRIVATE_SEGMENTS = new Set(["account", "authentication", "guest_session", "account_states"]);
+
+/**
+ * Whether this request asks for public data. The segments arrive decoded, so a
+ * dot segment or a slash hidden behind escapes is visible here, and it would
+ * otherwise be resolved by `fetch` into a path that was never checked.
+ */
+function isPublicPath(segments: string[], search: URLSearchParams): boolean {
+  if (!segments.length) return false;
+  if (segments.some((segment) => !PLAIN_SEGMENT.test(segment) || PRIVATE_SEGMENTS.has(segment.toLowerCase()))) return false;
+  return !search.getAll("append_to_response").some((value) => /account/i.test(value));
+}
+
 /**
  * Catch-all proxy to the TMDB REST API. The browser calls `/api/tmdb/<path>`,
  * and this handler forwards the request server-side with the bearer token from
@@ -27,7 +50,12 @@ export async function GET(request: NextRequest, { params }: { params: { path: st
     return NextResponse.json({ error: "TMDB_API_TOKEN is not configured on the server." }, { status: 500 });
   }
 
-  const path = (params.path ?? []).join("/");
+  const segments = params.path ?? [];
+  if (!isPublicPath(segments, request.nextUrl.searchParams)) {
+    return NextResponse.json({ error: "Not found." }, { status: 404, headers: { "cache-control": "no-store" } });
+  }
+
+  const path = segments.join("/");
   const search = request.nextUrl.search; // includes leading "?" when present
   const url = `${TMDB_BASE_URL}/${path}${search}`;
   const { sMaxAge, swr } = cachePolicyFor(path);

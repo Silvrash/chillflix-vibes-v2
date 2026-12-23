@@ -42,6 +42,13 @@ function store(): Storage | undefined {
 const SCHEMA_VERSION = "3";
 const SCHEMA_KEY = "storage-schema";
 
+/**
+ * The keys this module writes, or once wrote. Local storage is shared with the
+ * watch party's identity and hosting notes (lib/party), so a schema change may
+ * only take these: clearing the whole store took a host's own room from them.
+ */
+const OWN_KEY = /^((movie|tv)-.+-(season|episode|player|watched)|preferred-player)$/;
+
 let schemaChecked = false;
 
 /**
@@ -56,7 +63,9 @@ function ensureSchema() {
   if (!storage) return;
   try {
     if (storage.getItem(SCHEMA_KEY) !== SCHEMA_VERSION) {
-      storage.clear();
+      // Collected before any is removed: removing shifts the indices under the walk.
+      const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index));
+      keys.forEach((key) => key && OWN_KEY.test(key) && storage.removeItem(key));
       storage.setItem(SCHEMA_KEY, SCHEMA_VERSION);
     }
   } catch {
@@ -175,8 +184,8 @@ export function addWatchedEpisode(id: string | number, season: number, episode: 
  * state, because this can silently fail and a viewer whose provider is broken
  * still has to be able to switch.
  *
- * SCHEMA_VERSION is deliberately NOT bumped for this. Bumping clears the whole
- * store, which would take every resume position with it, and there is nothing
+ * SCHEMA_VERSION is deliberately NOT bumped for this. Bumping clears everything
+ * kept here, which would take every resume position with it, and there is nothing
  * here to protect against: the old value lived under a key nothing reads any
  * more, and the new values live under keys that have never existed, so no old
  * data can be read as new. The orphan is swept below instead.

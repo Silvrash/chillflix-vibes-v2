@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { FixtureWatchView } from "@/components/sports/FixtureWatchView";
 import { getFixture, isSportsConfigured } from "@/lib/sports/client";
 import { teamLabel } from "@/lib/sports/fixtures";
+import type { Fixture } from "@/lib/sports/types";
 import { pageMetadata } from "@/lib/seo";
 
 /**
@@ -28,15 +29,9 @@ export async function generateMetadata({ params }: { params: { competition: stri
   const id = parseFixtureId(params.fixture);
   if (id === null) notFound();
 
+  let fixture: Fixture | null;
   try {
-    const fixture = await getFixture(id);
-    if (!fixture) notFound();
-    const title = `${teamLabel(fixture.homeTeam)} v ${teamLabel(fixture.awayTeam)}`;
-    return pageMetadata({
-      title,
-      description: `${title} — ${fixture.competition.name}. Live score and kick-off time.`,
-      path: `/sports/${encodeURIComponent(params.competition)}/${id}`,
-    });
+    fixture = await getFixture(id);
   } catch {
     // A rate limit or an outage upstream is not an answer about this match, so
     // nothing is claimed: no canonical, no card. The body below throws on the
@@ -45,6 +40,15 @@ export async function generateMetadata({ params }: { params: { competition: stri
     // /watch and /media — see `tmdbErrorStatus` in lib/seo.ts.
     return {};
   }
+  // Outside the try: `notFound()` works by throwing, and the catch would eat it.
+  if (!fixture) notFound();
+
+  const title = `${teamLabel(fixture.homeTeam)} v ${teamLabel(fixture.awayTeam)}`;
+  return pageMetadata({
+    title,
+    description: `${title} — ${fixture.competition.name}. Live score and kick-off time.`,
+    path: `/sports/${encodeURIComponent(params.competition)}/${id}`,
+  });
 }
 
 export default async function FixturePage({ params }: { params: { competition: string; fixture: string } }) {

@@ -90,6 +90,9 @@ export function emptyFilters(): FilterState {
   return { genres: [], sortBy: DEFAULT_SORT, extra: {} };
 }
 
+/** Votes a title needs before its average counts as a rating rather than as one person's opinion. */
+const RATING_VOTE_FLOOR = 50;
+
 function yearOf(value: string | number | boolean): number | undefined {
   const year = parseInt(String(value).slice(0, 4), 10);
   return Number.isNaN(year) ? undefined : year;
@@ -160,14 +163,18 @@ export function filterStateToParams(
   const dateKey = isMovie ? "primary_release_date" : "first_air_date";
   if (state.yearMin) params[`${dateKey}.gte`] = `${state.yearMin}-01-01`;
   if (state.yearMax) params[`${dateKey}.lte`] = `${state.yearMax}-12-31`;
-
-  if (state.minRating && state.minRating > 0) {
-    params["vote_average.gte"] = state.minRating;
-    // A vote floor keeps a high min-rating from surfacing obscure one-vote titles.
-    params["vote_count.gte"] = state.minVotes ?? 50;
-  } else if (state.minVotes) {
-    params["vote_count.gte"] = state.minVotes;
+  // "Newest first" means the newest there is to watch. TMDB lists titles dated
+  // decades ahead, and without a far end they are the whole first page.
+  if (/date\.desc$/.test(state.sortBy)) {
+    const today = new Date().toISOString().slice(0, 10);
+    if (!state.yearMax || `${state.yearMax}-12-31` > today) params[`${dateKey}.lte`] = today;
   }
+
+  if (state.minRating && state.minRating > 0) params["vote_average.gte"] = state.minRating;
+  // Ranking or filtering by rating needs a vote floor, or it surfaces obscure one-vote titles.
+  const byRating = Boolean(state.minRating) || state.sortBy === "vote_average.desc";
+  const minVotes = state.minVotes ?? (byRating ? RATING_VOTE_FLOOR : undefined);
+  if (minVotes) params["vote_count.gte"] = minVotes;
 
   const language = state.language || (animeOnly ? ANIME_LANGUAGE_PARAM : "");
   if (language) params.with_original_language = language;

@@ -31,6 +31,8 @@ const WEEK = 60 * 60 * 24 * 7;
 
 const NO_MAPPING = { anilistId: null, malId: null, chain: [] };
 
+const NOT_KEPT = { "Cache-Control": "no-store" };
+
 /** Only the fields this route reads; `getDetails` is generic over its result. */
 interface DetailsForTitle {
   original_name?: string;
@@ -56,17 +58,13 @@ interface DetailsForTitle {
  * so the absent case declines instead of guessing.
  */
 async function resolveByTitle(tmdbId: number, mediaType: "movie" | "tv") {
-  try {
-    const details = await getDetails<DetailsForTitle>(mediaType === "tv" ? MediaType.tv : MediaType.movie, tmdbId);
-    const isAnime =
-      isAnimeLanguage(details.original_language) && Boolean(details.genres?.some((genre) => genre.id === ANIMATION_GENRE));
-    if (!isAnime) return null;
+  const details = await getDetails<DetailsForTitle>(mediaType === "tv" ? MediaType.tv : MediaType.movie, tmdbId);
+  const isAnime =
+    isAnimeLanguage(details.original_language) && Boolean(details.genres?.some((genre) => genre.id === ANIMATION_GENRE));
+  if (!isAnime) return null;
 
-    const native = (mediaType === "tv" ? details.original_name : details.original_title) ?? "";
-    return native ? await findByNativeTitle(native) : null;
-  } catch {
-    return null;
-  }
+  const native = (mediaType === "tv" ? details.original_name : details.original_title) ?? "";
+  return native ? await findByNativeTitle(native) : null;
 }
 
 /**
@@ -92,6 +90,19 @@ export async function GET(request: NextRequest, { params }: { params: { tmdbId: 
   const requestedType = request.nextUrl.searchParams.get("type");
   const mediaType = requestedType === "movie" || requestedType === "tv" ? requestedType : null;
 
+  // Each lookup may fail on its own and the rest still answer, but an answer put
+  // together around a failure must not be kept: this response is cached for a
+  // week, and one rate-limited minute would cost a show its players for all of it.
+  let settled = true;
+  const attempt = async <T>(work: Promise<T>): Promise<T | null> => {
+    try {
+      return await work;
+    } catch {
+      settled = false;
+      return null;
+    }
+  };
+
   try {
     // Keyed on the id alone, which is all ani.zip accepts — one upstream
     // resource, safe to share between callers now that each response is
@@ -102,6 +113,7 @@ export async function GET(request: NextRequest, { params }: { params: { tmdbId: 
 
     // A 404 is no longer the end of the road — it is the ordinary answer for a
     // donghua, and `resolveByTitle` below is the whole point of reading on.
+    if (!res.ok && res.status !== 404) settled = false;
     const data = res.ok ? await res.json() : null;
     const mappings = data?.mappings ?? {};
     const matched = !mediaType || belongsToMediaType(mappings.type, mediaType);
@@ -119,19 +131,19 @@ export async function GET(request: NextRequest, { params }: { params: { tmdbId: 
     // refusal, so the title search still gets its turn. It can only answer with
     // an exact match, so it is a better last word here than silence.
     const mapped = matched ? (mappings.anilist_id ?? null) : null;
-    const rescued = mapped && suspect ? ((await getMainEntry(mapped)) ?? mapped) : mapped;
+    const rescued = mapped && suspect ? ((await attempt(getMainEntry(mapped))) ?? mapped) : mapped;
 
     // Only when ani.zip gave nothing usable: one AniList search, for the shows
     // its index does not cover.
-    const found = rescued || !mediaType ? null : await resolveByTitle(tmdbId, mediaType);
+    const found = rescued || !mediaType ? null : await attempt(resolveByTitle(tmdbId, mediaType));
     const anilistId = rescued ?? found?.anilistId ?? null;
-    if (!anilistId) return NextResponse.json(NO_MAPPING);
+    if (!anilistId) return NextResponse.json(NO_MAPPING, settled ? undefined : { headers: NOT_KEPT });
 
     // The whole run, so the caller can turn a TMDB episode into the AniList
     // entry that actually holds it. Sent with the ids rather than resolved here
     // because it is per-show and the position is per-episode: one request then
     // covers every episode of the show instead of one per Next click.
-    const chain = await getAnimeChain(anilistId);
+    const { chain, complete } = await getAnimeChain(anilistId);
 
     return NextResponse.json(
       {
@@ -148,9 +160,11 @@ export async function GET(request: NextRequest, { params }: { params: { tmdbId: 
         // it reads the same two ids it always did.
         source: found ? "anilist-title" : "anizip",
       },
-      { headers: { "Cache-Control": `public, s-maxage=${WEEK}, stale-while-revalidate=86400` } },
+      {
+        headers: settled && complete ? { "Cache-Control": `public, s-maxage=${WEEK}, stale-while-revalidate=86400` } : NOT_KEPT,
+      },
     );
   } catch {
-    return NextResponse.json(NO_MAPPING);
+    return NextResponse.json(NO_MAPPING, { headers: NOT_KEPT });
   }
 }

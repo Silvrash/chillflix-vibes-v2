@@ -140,7 +140,11 @@ export function FixtureCard({ fixture, href }: FixtureCardProps) {
   if (!href) return body;
 
   return (
-    <Link href={href} prefetch={false} className="group block rounded-xl focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40">
+    <Link
+      href={href}
+      prefetch={false}
+      className="group block rounded-xl focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
+    >
       {body}
     </Link>
   );

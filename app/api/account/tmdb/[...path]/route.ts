@@ -25,8 +25,8 @@ const NO_STORE: Record<string, string> = { "cache-control": "private, no-store",
 /**
  * What a signed-in viewer may reach, per method.
  *
- * The public proxy needs no allowlist — every TMDB v3 path it can reach is
- * public data behind the app's own token. This one carries a credential that
+ * The public proxy needs no allowlist — it refuses the few TMDB v3 paths that
+ * are about an account, and the rest is public data behind the app's own token. This one carries a credential that
  * can write to someone's account, so the reachable surface is exactly the
  * endpoints the features use and nothing else. An unlisted path is a bug or an
  * attempt; either way it should not reach TMDB wearing a viewer's identity.

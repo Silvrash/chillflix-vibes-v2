@@ -6,7 +6,14 @@ import { partyClient } from "./client";
 import { usePartyIdentity } from "./identity";
 import type { PlayerLink } from "./player-link";
 import { touchRoom } from "./rooms";
-import { isFixtureSubject, type ChatMessage, type HostState, type PartyMedia, type PartyMember, type PartySubject } from "./types";
+import {
+  isFixtureSubject,
+  type ChatMessage,
+  type HostState,
+  type PartyMedia,
+  type PartyMember,
+  type PartySubject,
+} from "./types";
 
 /** How far out of step before a guest is pulled back. Below this, leave it alone. */
 const DRIFT_LIMIT_S = 2.5;
@@ -16,6 +23,10 @@ const SEEK_COOLDOWN_MS = 5000;
 const SYNC_INTERVAL_MS = 2000;
 /** The host's idle heartbeat. Everything interesting is sent on the event instead. */
 const HOST_HEARTBEAT_MS = 15000;
+/** How often the host's own player is checked for a pause or a jump worth telling the room at once. */
+const HOST_WATCH_MS = 1000;
+/** How far from where it should be the host's position has to land to count as a jump and not as a late report. */
+const HOST_JUMP_S = 3;
 /** How often the host bumps the row so the room stays listed on /together. */
 const ROOM_TOUCH_MS = 30000;
 /** Enough chat to scroll back through, not enough to grow without bound. */
@@ -275,6 +286,19 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow, live = 
     // rebuilding it, which would drop everyone's chat scrollback.
   }, [roomId, myId, isHost]);
 
+  // This hook belongs to the page and outlives the room, so what one room left
+  // behind is cleared before the next. Apart from the channel's own cleanup,
+  // which also runs when a rebuild has to keep the chat.
+  useEffect(() => {
+    return () => {
+      heldChat.current = [];
+      knownMembers.current = new Set();
+      setHeldMessages(0);
+      setMessages([]);
+      setMembers([]);
+    };
+  }, [roomId]);
+
   /* ---- presence upkeep --------------------------------------------------- */
 
   // Whether this viewer has actually started watching is the single most useful
@@ -389,6 +413,37 @@ export function useWatchParty({ roomId, isHost, media, player, onFollow, live = 
     if (!ready || !isHost) return;
     sendHostState();
   }, [ready, isHost, media, sendHostState]);
+
+  /**
+   * The host pausing, starting again or jumping is news as well. Without this a
+   * guest plays on from the old position until the next beat and is then pulled
+   * back to it.
+   *
+   * A jump is judged only when the reported position changes, against where the
+   * last report would have run to by now: players report every few seconds, and
+   * the silence in between is not a pause.
+   */
+  useEffect(() => {
+    if (!ready || !isHost || live) return;
+    let wasPlaying = playerRef.current.isPlaying();
+    let last: { position: number; at: number } | null = null;
+
+    const watch = () => {
+      const isPlaying = playerRef.current.isPlaying();
+      const position = playerRef.current.getPosition();
+      const now = Date.now();
+      let news = isPlaying !== wasPlaying;
+      wasPlaying = isPlaying;
+      if (position !== null && position !== last?.position) {
+        if (last && Math.abs(position - last.position - (now - last.at) / 1000) > HOST_JUMP_S) news = true;
+        last = { position, at: now };
+      }
+      if (news) sendHostState();
+    };
+
+    const timer = window.setInterval(watch, HOST_WATCH_MS);
+    return () => window.clearInterval(timer);
+  }, [ready, isHost, live, sendHostState]);
 
   /**
    * Somebody new is here, so say where we are.
