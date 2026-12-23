@@ -416,8 +416,9 @@ export function chainCanAddress(chain: AnimeChainEntry[] | undefined, absolute: 
 /**
  * Server lineup for anime: the three AniList-keyed sources lead, then megaplay
  * a second time under its MyAnimeList id, then vidlink as the one
- * general-catalogue fallback. Falls back to the standard lineup when the
- * AniList id is unknown.
+ * general-catalogue fallback — or vidlink second, when the ids came from a title
+ * search (`unmapped`). Falls back to the standard lineup when the AniList id is
+ * unknown.
  *
  * The anime-native three go first because they are keyed by the AniList entry
  * and so address an anime episode exactly. The TMDB-keyed players are the ones
@@ -518,12 +519,27 @@ export function getAnimeServers(
   // this entry: a pill that cannot address anything is worse than one fewer.
   const byMal = mal ? megaplayAnimeByMal(mal, position?.episode) : null;
 
+  const general = atTvdbPosition(vidLink, position?.tvdb);
+
+  /**
+   * vidlink goes second, not last, for a show ani.zip has no row for.
+   *
+   * Second is where the page lands when megaplay turns out not to have the
+   * episode, and it only moves once (`useLivePlayerFallback`). The vidnest pair
+   * never report whether they are playing, so stopping on one of them is final.
+   * Soul Land 2 (TMDB 228429) is the case: megaplay ends at episode 151 and
+   * vidnest fails on 157 and 162, which vidlink plays.
+   *
+   * Mapped shows keep vidlink last, because there the AniList-keyed players
+   * address the episode exactly and vidlink is the one that goes missing.
+   */
   return numberLineup([
     preferMal && byMal ? byMal : byAniList,
+    ...(unmapped ? [general] : []),
     vidnestAnimePahe(entry, position?.episode),
     vidnestAnime(entry, position?.episode),
     ...(byMal ? [preferMal ? byAniList : byMal] : []),
-    atTvdbPosition(vidLink, position?.tvdb),
+    ...(unmapped ? [] : [general]),
   ]);
 }
 
