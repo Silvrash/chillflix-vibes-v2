@@ -112,13 +112,22 @@ export const vidLink: StreamServer = {
   getEpisodeLink: (tmdbId, season, episode, opts) => `https://vidlink.pro/tv/${tmdbId}/${season}/${episode}?${vidlinkOpts(opts)}`,
 };
 
+/**
+ * vidsrc.me, at the address it now redirects to. It was vidsrc-embed.ru until
+ * that domain lapsed and began serving a parked page to every viewer who
+ * reached this player.
+ *
+ * The id keeps the old name on purpose: it is the wire format described on
+ * `StreamServer.id`, stored in viewers' browsers and shared with the TV and Mac
+ * apps, so it names the provider and not its current domain.
+ */
 export const vidSrcMe: StreamServer = {
   id: "vidsrc-embed",
   name: "",
   tvdbSeasons: true,
-  getMovieLink: (tmdbId) => `https://vidsrc-embed.ru/embed/movie?tmdb=${tmdbId}&ds_lang=${LANGUAGE}`,
+  getMovieLink: (tmdbId) => `https://vidsrc.sh/embed/movie?tmdb=${tmdbId}&ds_lang=${LANGUAGE}`,
   getEpisodeLink: (tmdbId, season, episode) =>
-    `https://vidsrc-embed.ru/embed/tv?tmdb=${tmdbId}&season=${season}&episode=${episode}&ds_lang=${LANGUAGE}`,
+    `https://vidsrc.sh/embed/tv?tmdb=${tmdbId}&season=${season}&episode=${episode}&ds_lang=${LANGUAGE}`,
 };
 
 export const vidSrcTo: StreamServer = {
