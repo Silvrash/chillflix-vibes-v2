@@ -7,10 +7,8 @@
  * it as the reason for the order rather than as a property of the provider.
  *
  * What IS checkable: it serves Japanese (subbed) audio for anime from its /tv
- * endpoint, and it is the only provider that emits the PLAYER_EVENT messages
- * WatchView listens for, so auto-advance works on whichever lineups it leads.
- * That is the film and TV lineups only — anime leads with vidnest, which sends
- * no such message, so an anime episode does not advance on its own.
+ * endpoint, and it reports when an episode ends, which is what auto-advance
+ * needs. So does ZokoAnime, which leads the anime lineup; the others do not.
  *
  * The vidsrc domains are kept as fallback servers.
  */
@@ -42,7 +40,7 @@ export interface StreamServer {
   /**
    * The provider, not the slot it occupies: `vidlink` names vidlink.pro
    * wherever it lands in a lineup. Stored preferences and `/embed`'s `?player=`
-   * are keyed by this, which is what lets anime — leading with vidnest where
+   * are keyed by this, which is what lets anime — leading with ZokoAnime where
    * everything else leads with vidlink — be told apart from a general lineup
    * instead of both reading as "the first one".
    *
@@ -192,12 +190,12 @@ function vidnestAnimeSource(id: string, path: "anime" | "animepahe", anilistId: 
   };
 }
 
-/** vidnest's aggregated anime sources, behind megaplay and animepahe. */
+/** vidnest's aggregated anime sources, behind animepahe. */
 export function vidnestAnime(anilistId: number, episodeOverride?: number): StreamServer {
   return vidnestAnimeSource("vidnest", "anime", anilistId, episodeOverride);
 }
 
-/** vidnest's animepahe sources, the second of the three anime-native slots. */
+/** vidnest's animepahe sources. */
 export function vidnestAnimePahe(anilistId: number, episodeOverride?: number): StreamServer {
   return vidnestAnimeSource("animepahe", "animepahe", anilistId, episodeOverride);
 }
@@ -261,6 +259,27 @@ export function megaplayAnimeByMal(malId: number, episodeOverride?: number): Str
     name: "",
     getMovieLink: () => `https://megaplay.buzz/stream/mal/${malId}/1/sub`,
     getEpisodeLink: (_tmdbId, _season, episode) => `https://megaplay.buzz/stream/mal/${malId}/${episodeOverride ?? episode}/sub`,
+  };
+}
+
+/**
+ * zokoanime.video, which leads for anime: the widest coverage of the lot.
+ *
+ * It had every one of 37 sampled episodes, and Soul Land 2 past episode 151,
+ * where megaplay stops. Only the MAL form is used — its `/stream/ani/` address
+ * answered nothing for a show the MAL one plays.
+ *
+ * It starts by itself and resumes where the viewer left off, so no options are
+ * passed. It refuses to run in a sandboxed frame. What it reports and accepts
+ * over postMessage is in lib/party/player-link.ts.
+ */
+export function zokoAnime(malId: number, episodeOverride?: number): StreamServer {
+  const at = (episode: number | string) => `https://zokoanime.video/stream/mal/${malId}/${episode}/sub`;
+  return {
+    id: "zokoanime",
+    name: "",
+    getMovieLink: () => at(1),
+    getEpisodeLink: (_tmdbId, _season, episode) => at(episodeOverride ?? episode),
   };
 }
 
@@ -414,23 +433,19 @@ export function chainCanAddress(chain: AnimeChainEntry[] | undefined, absolute: 
 }
 
 /**
- * Server lineup for anime: the three AniList-keyed sources lead, then megaplay
- * a second time under its MyAnimeList id, then vidlink as the one
- * general-catalogue fallback — or vidlink second, when the ids came from a title
- * search (`unmapped`). Falls back to the standard lineup when the AniList id is
- * unknown.
+ * Server lineup for anime: ZokoAnime, megaplay, vidnest's two endpoints, then
+ * vidlink as the one general-catalogue fallback — or vidlink second, when the
+ * ids came from a title search (`unmapped`). Falls back to the standard lineup
+ * when the AniList id is unknown.
  *
- * The anime-native three go first because they are keyed by the AniList entry
- * and so address an anime episode exactly. The TMDB-keyed players are the ones
- * that go missing on anime — vidlink has no Tokyo Revengers past its first cour
- * under either numbering — so only one of them is kept here, and vidsrc-embed
- * and vidsrc.to are both left out.
+ * The anime-native ones go first because they are keyed by the AniList or MAL
+ * entry and so address an anime episode exactly. The TMDB-keyed players are the
+ * ones that go missing on anime — vidlink has no Tokyo Revengers past its first
+ * cour under either numbering — so only one of them is kept here, and
+ * vidsrc-embed and vidsrc.to are both left out.
  *
- * The MAL slot sits fourth, behind both vidnest endpoints and ahead of vidlink.
- * It reaches the same library the Main Player does, so it is worth less than an
- * independent source when megaplay simply has no copy of a title — and worth
- * more than vidlink when the only thing missing is megaplay's AniList mapping,
- * which is the case it exists for.
+ * ZokoAnime is addressed by MAL id only, so where AniList knew none for the
+ * entry it is dropped rather than shown dead, and megaplay leads by AniList id.
  *
  * Five is what the picker holds. Measured at 375px rather than guessed: the row
  * is 341px of usable width and the five pills ask for exactly 341, "Alternate"
@@ -446,7 +461,7 @@ export function chainCanAddress(chain: AnimeChainEntry[] | undefined, absolute: 
  * the name is the slot, the id is the provider, and a stored "last player used"
  * follows the id.
  *
- * `episodeOverride` reaches the three AniList-keyed sources and not vidlink,
+ * `episodeOverride` reaches the anime-native sources and not vidlink,
  * which is the shape of the problem: vidlink is keyed by TMDB id, season and
  * episode, so it already answers the number the viewer is on. Only a player
  * addressing a single cour needs the run re-counted for it.
@@ -458,8 +473,7 @@ export function getAnimeServers(
   malId?: number | null,
   /**
    * True when `/api/anime-id` found the ids by title search rather than in
-   * ani.zip's index — its `source` field. See `preferMal` below for what it
-   * changes and the measurements behind it.
+   * ani.zip's index — its `source` field. It moves vidlink up; see below.
    */
   unmapped = false,
 ): StreamServer[] {
@@ -475,70 +489,42 @@ export function getAnimeServers(
    * run (AniList 155723) as its episode 28, and 155723 has no MAL id, so the
    * show-level 41409 — the FIRST entry, 272 episodes — would be asked for an
    * episode 28 that exists and is not the one on screen. `entry` is right there
-   * and this was not, so the two megaplay pills were only ever "wrong together"
-   * while the root was playing.
+   * and this was not.
    *
-   * No id rather than a wrong one: the pill is dropped below, which is also what
-   * happens when AniList knew no MAL id for the cour at all.
+   * No id rather than a wrong one: the lineup below does without, which is also
+   * what happens when AniList knew no MAL id for the cour at all.
    */
   const onRootEntry = !position || position.anilistId === anilistId;
   const mal = position?.malId ?? (onRootEntry ? (malId ?? null) : null);
 
   /**
-   * Which of megaplay's two addresses leads.
+   * One megaplay pill, not two, and by MAL id wherever there is one.
    *
-   * For a show ani.zip has no row for, the MAL one does, because for those shows
-   * megaplay's AniList index is the thing that is missing. Measured on the two
-   * donghua that sent me here, each address in its own iframe and each frame's
-   * `time` events attributed to it by `contentWindow`:
-   *
-   *   The God of War Dominates (AniList 117168, MAL 41409)
-   *     ani/117168/1   nothing
-   *     mal/41409/1    plays, 460.24s
-   *     mal/41409/2    plays, 302.32s
-   *     mal/41409/5    plays, 302.60s
-   *
-   *   The Guardian of Daxia (AniList 214974, MAL 62218)
-   *     ani/214974/1   plays, 1201.44s
-   *     mal/62218/1    plays, 1201.44s   — the same duration, so the same file
-   *     ani/214974/2   nothing
-   *     mal/62218/2    nothing           — megaplay has only this show's first
-   *
-   * So on this evidence the MAL address serves everything the AniList one does
-   * and some of what it does not: leading with it costs nothing even where both
-   * work, and is the difference between playing and not where only one does.
-   * Both pills are still there either way; this only decides which a viewer
-   * reaches for first.
-   *
-   * Narrow on purpose. Where ani.zip does have the show, its AniList mapping is
-   * exactly the thing megaplay indexes by, and the order it already had stands.
+   * Over 37 episodes from some 25 entries the MAL address served every one the
+   * AniList address did and seven it did not, so the AniList pill had nothing
+   * left to add and its slot went to ZokoAnime.
    */
-  const preferMal = unmapped && Boolean(mal);
-  const byAniList = megaplayAnime(entry, position?.episode);
-  // Dropped entirely rather than shown dead when AniList knew no MAL id for
-  // this entry: a pill that cannot address anything is worse than one fewer.
-  const byMal = mal ? megaplayAnimeByMal(mal, position?.episode) : null;
-
+  const megaplay = mal ? megaplayAnimeByMal(mal, position?.episode) : megaplayAnime(entry, position?.episode);
   const general = atTvdbPosition(vidLink, position?.tvdb);
 
   /**
    * vidlink goes second, not last, for a show ani.zip has no row for.
    *
-   * Second is where the page lands when megaplay turns out not to have the
-   * episode, and it only moves once (`useLivePlayerFallback`). The vidnest pair
-   * never report whether they are playing, so stopping on one of them is final.
-   * Soul Land 2 (TMDB 228429) is the case: megaplay ends at episode 151 and
-   * vidnest fails on 157 and 162, which vidlink plays.
+   * When neither ZokoAnime nor megaplay has the episode, the page moves to the
+   * next pill, once (`useLivePlayerFallback`). The vidnest pair never report
+   * whether they are playing, so stopping on one of them is final. Soul Land 2
+   * (TMDB 228429) is the case: vidnest fails on 157 and 162, which vidlink plays.
    *
    * Mapped shows keep vidlink last, because there the AniList-keyed players
    * address the episode exactly and vidlink is the one that goes missing.
    */
+  const lead = mal ? [zokoAnime(mal, position?.episode), megaplay] : [megaplay];
+  if (unmapped) lead.splice(1, 0, general);
+
   return numberLineup([
-    preferMal && byMal ? byMal : byAniList,
-    ...(unmapped ? [general] : []),
+    ...lead,
     vidnestAnimePahe(entry, position?.episode),
     vidnestAnime(entry, position?.episode),
-    ...(byMal ? [preferMal ? byAniList : byMal] : []),
     ...(unmapped ? [] : [general]),
   ]);
 }

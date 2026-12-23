@@ -410,7 +410,7 @@ export function WatchView({ id, type }: WatchViewProps) {
   // series-level AniList id for the same reason.
   const malId = animeId.data?.malId ?? null;
   // ani.zip had no row for this show and the ids came from an AniList title
-  // search instead. It decides which megaplay address leads — see
+  // search instead. It decides how high vidlink sits — see
   // `getAnimeServers`. An older response carries no `source` and reads as
   // mapped, which is the order the lineup has always had.
   const unmapped = animeId.data?.source === "anilist-title";
@@ -670,7 +670,7 @@ export function WatchView({ id, type }: WatchViewProps) {
   const previousButton = useRef<HTMLButtonElement>(null);
   const nextButton = useRef<HTMLButtonElement>(null);
 
-  // Auto-advance: when the vidlink player reports the episode ended, play the
+  // Auto-advance: when vidlink or ZokoAnime reports the episode ended, play the
   // next one. A ref keeps the handler on the latest goToNextEpisode so the
   // listener can subscribe once without going stale.
   const goToNextEpisodeRef = useRef(goToNextEpisode);
@@ -692,7 +692,7 @@ export function WatchView({ id, type }: WatchViewProps) {
     return () => window.removeEventListener("message", onPlayerMessage);
   }, [isTv, season, episode]);
 
-  // Anime leads with vidnest (dropping vidsrc.to); movies use the two-player
+  // Anime leads with ZokoAnime (dropping vidsrc.to); movies use the two-player
   // lineup; other TV uses the full standard lineup. The choice keys
   // off the resolved AniList id rather than `isAnime` — the id is only ever
   // fetched for anime, and an anime title whose id never resolves has to fall
@@ -745,8 +745,21 @@ export function WatchView({ id, type }: WatchViewProps) {
   );
   const startAt = pendingStart?.key === startKey(server.id) ? pendingStart.at : undefined;
   const playerLink = usePlayerLink(frame, server.id, reloadAt);
+  // ZokoAnime's half of auto-advance. Its message names no episode, so the frame
+  // it came from is what ties it to the one playing.
+  useEffect(() => {
+    if (!isTv || !frame) return;
+    function onPlayerMessage(event: MessageEvent) {
+      if (event.source !== frame?.contentWindow) return;
+      if (event.data?.channel !== "zokoanime" || event.data.type !== "ended") return;
+      goToNextEpisodeRef.current();
+    }
+    window.addEventListener("message", onPlayerMessage);
+    return () => window.removeEventListener("message", onPlayerMessage);
+  }, [isTv, frame]);
+
   // Hold the iframe until the AniList lookup settles, so anime doesn't briefly
-  // load a fallback before switching to vidnest.
+  // load a fallback before switching to an anime player.
   const awaitingAnimeId = isAnime && animeId.isLoading;
   // And hold it until a stored position has had its chance to be read, for the
   // one address whose position the server cannot know: a bare /watch/tv/<id>

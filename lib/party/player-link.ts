@@ -37,7 +37,18 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
  * set of capabilities: whichever id found the episode, it is the same page
  * answering the same message.
  */
-const SEEKABLE_SERVERS = new Set(["megaplay", "megaplay-mal"]);
+const SEEKABLE_SERVERS = new Set(["zokoanime", "megaplay", "megaplay-mal"]);
+
+/**
+ * The seek message in the words each provider listens for.
+ *
+ * ZokoAnime takes everything on one channel, `{channel:'zokoanime', type, …}`,
+ * and moved to 600 s when told to. It accepts play and pause as well, which the
+ * party does not use: the room is built on each viewer pressing play.
+ */
+function seekMessage(serverId: string | null, time: number) {
+  return serverId === "zokoanime" ? { channel: "zokoanime", type: "seek", time } : { event: "seek", time };
+}
 
 /**
  * Whether this provider answers seek, asked of an id alone.
@@ -121,10 +132,13 @@ export function isReloadSeekableServer(id: string | null | undefined): boolean {
  * CONSEQUENCE of playback, so its silence means nothing until something has
  * actually tried to play.
  *
+ * ZokoAnime behaves like megaplay: `{channel:'zokoanime', type:'ready'}` on
+ * boot for an episode it has, and nothing at all for one it does not.
+ *
  * Silence from a provider on this list is evidence; everything else is not
  * judged at all. No provider is ever hidden or demoted for failing to speak.
  */
-const ANNOUNCING_SERVERS = new Set(["megaplay", "megaplay-mal", "vidlink"]);
+const ANNOUNCING_SERVERS = new Set(["zokoanime", "megaplay", "megaplay-mal", "vidlink"]);
 
 /**
  * Of those, the ones whose only proof of life is a moving clock.
@@ -142,7 +156,8 @@ const PLAYBACK_PROVED_SERVERS = new Set(["vidlink"]);
  *
  * The same split, from the other side: a probe is sandboxed, off-screen and
  * denied autoplay, so it can only ever observe a provider that speaks on boot.
- * Probing vidlink would produce silence every time and prove nothing at all.
+ * Probing vidlink would produce silence every time and prove nothing at all,
+ * and ZokoAnime refuses to run in a sandboxed frame.
  */
 const PROBEABLE_SERVERS = new Set(["megaplay", "megaplay-mal"]);
 
@@ -271,7 +286,7 @@ export function usePlayerLink(
       // Posted to "*" rather than the provider's origin: the embed redirects
       // between hosts of its own, so pinning the origin means the one message
       // that matters is the one silently dropped. Nothing secret is being sent.
-      (target as Window).postMessage({ event: "seek", time: Math.round(to) }, "*");
+      (target as Window).postMessage(seekMessage(serverId, Math.round(to)), "*");
       // Assumed rather than awaited. The player confirms by reporting the new
       // position a moment later; until then this keeps the sync loop from
       // firing the same correction again on its next pass.
@@ -279,7 +294,7 @@ export function usePlayerLink(
       lastReport.current = Date.now();
       return true;
     },
-    [canSteer, frame],
+    [canSteer, frame, serverId],
   );
 
   const jump = useCallback(

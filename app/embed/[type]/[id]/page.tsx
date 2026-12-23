@@ -208,7 +208,7 @@ export default async function EmbedPage({ params, searchParams }: EmbedPageProps
   const anime = anilistId && type === MediaType.tv ? await resolveAnimePosition(id, anilistId, season, episode) : undefined;
   const animeEpisode = anime?.position;
 
-  // Same lineups as the watch page: anime leads with vidnest, movies use the
+  // Same lineups as the watch page: anime leads with ZokoAnime, movies use the
   // two most reliable players, other TV gets the full list.
   // `addressable` defaults true: a film has no run to fall off the end of, and
   // a failed lookup leaves the fallback exactly as it was.

@@ -124,6 +124,9 @@ function readsAsAlive(raw: unknown): boolean {
   if (!data || typeof data !== "object") return false;
   const d = data as Record<string, unknown>;
 
+  // ZokoAnime: `ready` on boot, then its clock. Its `error` is not a sign of life.
+  if (d.channel === "zokoanime") return d.type !== "error";
+
   // megaplay: its clock, its progress record, and the two it sends on boot —
   // PLAYER_READY is the one that arrives before anybody presses play.
   if (d.channel === "megacloud") return true;
@@ -236,18 +239,19 @@ export function useLivePlayerFallback({ frame, servers, server, src, enabled, li
           // something has to change; the only question left is to what.
           const lineup = latest.current.servers;
 
-          // The next pill along, wrapping, which is where this lands when nothing
-          // can be verified. Taken now because `cleanUp` empties what it reads.
-          const after = lineup.findIndex((candidate) => candidate.id === server.id);
-          const next = after === -1 ? null : (lineup[(after + 1) % lineup.length] ?? null);
-          const stepOn = () => {
-            cleanUp();
-            if (next && next.id !== server.id) latest.current.onFallback(next.id);
-          };
-
           // Every other announcing provider, in the lineup's own order, so a
           // verified fallback still respects which of them this app prefers.
           const candidates = lineup.filter((candidate) => candidate.id !== server.id && isProbeableServer(candidate.id));
+
+          // Where this lands when nothing can be verified: the first pill that has
+          // not just been shown not to work, which rules out the one on screen and
+          // every candidate whose probe stayed quiet.
+          const next = lineup.find((candidate) => candidate.id !== server.id && !candidates.includes(candidate));
+          const stepOn = () => {
+            cleanUp();
+            if (next) latest.current.onFallback(next.id);
+          };
+
           if (!candidates.length) return stepOn();
 
           for (const candidate of candidates) {
