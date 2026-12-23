@@ -22,10 +22,9 @@ struct WatchlistShelf: View {
 
     private func load() async {
         guard let profile = account.profile else { return }
-        async let films = AccountClient.shared.collection(.watchlist, .movie, accountId: profile.accountId)
-        async let series = AccountClient.shared.collection(.watchlist, .tv, accountId: profile.accountId)
-        let (movies, shows) = ((try? await films)?.results ?? [], (try? await series)?.results ?? [])
-        items = Array(interleave(movies.stamped(.movie), shows.stamped(.tv)).filter { $0.posterPath != nil }.prefix(20))
+        await loadHead(into: $items) { type, page in
+            try await AccountClient.shared.collection(.watchlist, type, accountId: profile.accountId, page: page)
+        }
     }
 }
 
@@ -42,11 +41,24 @@ struct RecommendedShelf: View {
 
     private func load() async {
         guard let profile = account.profile else { return }
-        async let films = AccountClient.shared.recommendations(.movie, objectId: profile.accountObjectId)
-        async let series = AccountClient.shared.recommendations(.tv, objectId: profile.accountObjectId)
-        let (movies, shows) = ((try? await films)?.results ?? [], (try? await series)?.results ?? [])
-        items = Array(interleave(movies.stamped(.movie), shows.stamped(.tv)).filter { $0.posterPath != nil }.prefix(20))
+        await loadHead(into: $items) { type, page in
+            try await AccountClient.shared.recommendations(type, objectId: profile.accountObjectId, page: page)
+        }
     }
+}
+
+/// The first page of a collection, for a shelf. A failure leaves the shelf as it
+/// was — a dropped request is not an empty watchlist.
+@MainActor
+private func loadHead(
+    into items: Binding<[MediaItem]>, _ fetch: @escaping @Sendable (MediaType, Int) async throws -> Paged<MediaItem>
+) async {
+    do {
+        let head = try await PagedFeed.pair(page: 1, fetch).items
+        items.wrappedValue = Array(head.filter { $0.posterPath != nil }.prefix(20))
+    } catch AccountError.signedOut {
+        AccountStore.shared.sessionRejected()
+    } catch {}
 }
 
 extension Array where Element == MediaItem {

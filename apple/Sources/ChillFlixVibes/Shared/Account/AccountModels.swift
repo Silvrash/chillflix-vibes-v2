@@ -100,6 +100,18 @@ struct ListDetails: Decodable, Sendable {
     }
 }
 
+extension ListDetails {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.value(.id, or: 0), name: try c.value(.name, or: ""),
+            description: try c.value(.description, or: ""), itemCount: try c.value(.itemCount, or: 0),
+            results: try c.value(.results, or: []), page: try c.value(.page, or: 1),
+            totalPages: try c.value(.totalPages, or: 1)
+        )
+    }
+}
+
 /// `POST /4/list` answers with the new list's id alongside the usual status.
 struct CreatedList: Decodable, Sendable {
     var id: Int = 0

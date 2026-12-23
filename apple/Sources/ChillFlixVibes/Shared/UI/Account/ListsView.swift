@@ -3,8 +3,7 @@ import SwiftUI
 /// The viewer's own lists, and a way to start one.
 struct ListsView: View {
     @EnvironmentObject private var account: AccountStore
-    @State private var lists: [ListSummary] = []
-    @State private var loaded = false
+    @StateObject private var feed = PagedFeed<ListSummary>(key: { $0.id })
     @State private var naming = false
     @State private var newName = ""
 
@@ -17,7 +16,7 @@ struct ListsView: View {
                     AccountPageHeading(
                         title: "Your lists",
                         blurb: "Collections you keep on TMDB. New ones are private until you say otherwise.",
-                        count: loaded ? lists.count : nil, countNoun: "list"
+                        count: account.isSignedIn ? feed.count : nil, countNoun: "list"
                     )
                     Spacer()
                     if account.isSignedIn {
@@ -36,20 +35,27 @@ struct ListsView: View {
                     EmptyView()
                 } else if !account.isSignedIn {
                     SignedOutNotice(message: "Sign in with TMDB to keep lists that follow you between your browser, your TV and your Mac.")
-                } else if !loaded {
+                } else if feed.failed && feed.items.isEmpty {
+                    FeedFailure { Task { await feed.more() } }
+                } else if !feed.loaded {
                     LoadingIndicator().frame(maxWidth: .infinity, minHeight: 240)
-                } else if lists.isEmpty {
+                } else if feed.items.isEmpty {
                     EmptyStateView(symbol: "text.badge.plus", message: "Make a list and add titles to it from their pages.")
                         .frame(minHeight: 240)
                 } else {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: Metric.railGap) {
-                        ForEach(lists) { list in
+                        ForEach(feed.items) { list in
                             NavigationLink(value: Route.list(list.id)) { ListCard(list: list) }
                                 .buttonStyle(.plain)
+                                .onAppear {
+                                    if list.id == feed.items.last?.id { Task { await feed.more() } }
+                                }
                         }
                     }
                     .padding(.horizontal, Metric.gutter)
                     .padding(.top, 28)
+
+                    FeedFooter(feed: feed)
                 }
             }
             .padding(.top, Metric.navClearance)
@@ -76,13 +82,10 @@ struct ListsView: View {
 
     private func load() async {
         guard let profile = account.profile else { return }
-        loaded = false
-        do {
-            lists = try await AccountClient.shared.lists(objectId: profile.accountObjectId).results
-        } catch AccountError.signedOut {
-            account.sessionRejected()
-        } catch {}
-        loaded = true
+        await feed.start(account.revision) { page in
+            let lists = try await AccountClient.shared.lists(objectId: profile.accountObjectId, page: page)
+            return .init(items: lists.results, totalPages: lists.totalPages, total: lists.totalResults)
+        }
     }
 
     private func create() async {
@@ -151,14 +154,15 @@ struct ListDetailView: View {
 
     @EnvironmentObject private var account: AccountStore
     @Environment(\.dismiss) private var dismiss
+    /// The list's own name and description; its titles are in `feed`.
     @State private var list: ListDetails?
-    @State private var loaded = false
+    @StateObject private var feed = PagedFeed<MediaItem>()
     @State private var editing = false
     @State private var renaming = false
     @State private var confirmingDelete = false
     @State private var draftName = ""
     @State private var draftDescription = ""
-    @State private var removing: Set<Int> = []
+    @State private var removing: Set<String> = []
 
     private let columns = [GridItem(.adaptive(minimum: Metric.posterWidth), spacing: Metric.railGap)]
 
@@ -169,20 +173,22 @@ struct ListDetailView: View {
                     AccountPageHeading(
                         title: list?.name ?? "List",
                         blurb: list.map { $0.description.isEmpty ? "A list you keep on TMDB." : $0.description } ?? "",
-                        count: list.map(\.itemCount)
+                        count: list == nil ? nil : feed.count
                     )
                     Spacer()
                     if list != nil { controls.padding(.trailing, Metric.gutter) }
                 }
 
-                if !loaded {
+                if feed.failed && feed.items.isEmpty {
+                    FeedFailure { Task { await feed.more() } }
+                } else if !feed.loaded {
                     LoadingIndicator().frame(maxWidth: .infinity, minHeight: 240)
-                } else if let list, list.results.isEmpty {
+                } else if feed.items.isEmpty {
                     EmptyStateView(symbol: "text.badge.plus", message: "Nothing on this list yet. Add titles from their pages.")
                         .frame(minHeight: 240)
-                } else if let list {
+                } else {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: Metric.railGap + 8) {
-                        ForEach(list.results) { item in
+                        ForEach(feed.items, id: \.key) { item in
                             let type = item.mediaType(fallback: .movie)
                             ZStack(alignment: .topTrailing) {
                                 NavigationLink(value: Route.detail(type, item.id)) {
@@ -203,15 +209,20 @@ struct ListDetailView: View {
                                             .overlay(Circle().stroke(Palette.hairlineBright))
                                     }
                                     .buttonStyle(.plain)
-                                    .disabled(removing.contains(item.id))
+                                    .disabled(removing.contains(item.key))
                                     .padding(6)
                                     .help("Remove from list")
                                 }
+                            }
+                            .onAppear {
+                                if item.key == feed.items.last?.key { Task { await feed.more() } }
                             }
                         }
                     }
                     .padding(.horizontal, Metric.gutter)
                     .padding(.top, 28)
+
+                    FeedFooter(feed: feed)
                 }
             }
             .padding(.top, Metric.navClearance)
@@ -275,22 +286,22 @@ struct ListDetailView: View {
     }
 
     private func load() async {
-        do {
-            list = try await AccountClient.shared.list(id)
-        } catch AccountError.signedOut {
-            account.sessionRejected()
-        } catch {}
-        loaded = true
+        await feed.start(account.revision) { page in
+            let answer = try await AccountClient.shared.list(id, page: page)
+            if page == 1 { list = answer }
+            return .init(items: answer.results, totalPages: answer.totalPages, total: answer.itemCount)
+        }
     }
 
     private func remove(_ item: MediaItem) async {
-        removing.insert(item.id)
-        defer { removing.remove(item.id) }
+        removing.insert(item.key)
+        defer { removing.remove(item.key) }
         do {
             try await AccountClient.shared.removeFromList(id, item.mediaType(fallback: .movie), id: item.id)
-            list?.results.removeAll { $0.id == item.id }
-            list?.itemCount = max(0, (list?.itemCount ?? 1) - 1)
-            account.didChange()
+            feed.remove(item)
+            changedHere()
+        } catch AccountError.signedOut {
+            account.sessionRejected()
         } catch {
             account.failure = "That didn't save. Check your connection and try again."
         }
@@ -301,10 +312,21 @@ struct ListDetailView: View {
         guard !name.isEmpty else { return }
         do {
             try await AccountClient.shared.updateList(id, name: name, description: draftDescription)
-            account.didChange()
+            list?.name = name
+            list?.description = draftDescription
+            changedHere()
+        } catch AccountError.signedOut {
+            account.sessionRejected()
         } catch {
             account.failure = "That didn't save. Check your connection and try again."
         }
+    }
+
+    /// Tells the other screens, while this one keeps what it already shows
+    /// instead of going back to its first page.
+    private func changedHere() {
+        account.didChange()
+        feed.adopt(account.revision)
     }
 
     private func delete() async {

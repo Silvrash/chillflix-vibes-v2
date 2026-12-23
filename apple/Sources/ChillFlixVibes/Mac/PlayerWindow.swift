@@ -21,14 +21,14 @@ struct PlayerWindow: View {
     private var episode: Int { target.episode }
     private var isAnime: Bool { target.isAnime }
     @State private var picked: PlayerChoice?
-    @State private var anilistId: Int?
+    @State private var animeIds: AnimeIds?
     @State private var resolved = false
 
-    private var choices: [PlayerChoice] { players(for: type, isAnime: isAnime) }
+    private var choices: [PlayerChoice] { players(for: type, isAnime: isAnime, ids: animeIds) }
 
     /// The lineup's own first player until the viewer picks another. Not a
     /// constant, because the lineups no longer agree on what leads them: anime
-    /// opens on vidnest and everything else on vidlink, and naming either one
+    /// opens on ZokoAnime and everything else on vidlink, and naming either one
     /// here would open the other kind of title on the wrong provider.
     private var player: PlayerChoice { picked ?? choices[0] }
 
@@ -36,7 +36,7 @@ struct PlayerWindow: View {
         Group {
             if resolved {
                 WebPlayer(url: embedURL(type: type, id: id, season: season, episode: episode,
-                                        player: player.id, anilistId: anilistId))
+                                        player: player.id, anilistId: animeIds?.anilistId))
                 // The URL is part of the identity: switching player or episode
                 // has to reload the frame, not reuse the old one.
                 .id("\(player.id)-\(season)-\(episode)")
@@ -60,7 +60,7 @@ struct PlayerWindow: View {
             // Anime resolves to a different provider, so hold the load until
             // the AniList lookup settles rather than briefly loading the wrong
             // player and reloading a moment later.
-            if isAnime { anilistId = await TmdbClient.shared.anilistId(id) }
+            if isAnime { animeIds = await TmdbClient.shared.animeIds(type, id: id) }
             resolved = true
 
             // Remember where we got to. Position within the episode still
@@ -128,8 +128,8 @@ struct PlayerWindow: View {
     /// The lineup: chips while they fit, a menu when they do not.
     ///
     /// Chips are the point — the whole lineup readable at a glance, and one
-    /// click to change it, which is what a row of three earns over a menu. But
-    /// three of them need about 230pt, and a narrow window does not have it to
+    /// click to change it, which is what a row of them earns over a menu. But
+    /// an anime's five need about 250pt, and a narrow window does not have it to
     /// spare beside the pill. `ViewThatFits` picks between them off the room
     /// actually available rather than off a width guessed here.
     private func lineupPlate(room: CGFloat) -> some View {
@@ -164,7 +164,7 @@ struct PlayerWindow: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Text(shortLabel(player))
+                Text(player.label)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.white)
                 Image(systemName: "chevron.down")
@@ -182,17 +182,19 @@ struct PlayerWindow: View {
         .help("Player")
     }
 
-    /// "Main Player" reads as "Main" here. Trimmed rather than renamed at the
+    /// "Player II" reads as "II" here. Trimmed rather than renamed at the
     /// source: the lineup's labels are shared with the site and the other
     /// clients, and this is the one surface short of room for them.
     private func shortLabel(_ choice: PlayerChoice) -> String {
-        guard choice.label.hasSuffix(" Player") else { return choice.label }
-        return String(choice.label.dropLast(" Player".count))
+        guard choice.label.hasPrefix("Player ") else { return choice.label }
+        return String(choice.label.dropFirst("Player ".count))
     }
 }
 
 private struct WebPlayer: NSViewRepresentable {
     let url: URL
+
+    func makeCoordinator() -> NavigationGuard { NavigationGuard() }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -203,6 +205,7 @@ private struct WebPlayer: NSViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.allowsAirPlayForMediaPlayback = true
         let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = context.coordinator
         view.setValue(false, forKey: "drawsBackground")
         view.load(URLRequest(url: url))
         return view

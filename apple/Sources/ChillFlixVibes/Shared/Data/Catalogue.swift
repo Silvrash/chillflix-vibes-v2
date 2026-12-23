@@ -11,7 +11,8 @@ struct Preset: Identifiable, Hashable, Sendable {
 
 private let currentYear = Calendar.current.component(.year, from: Date())
 
-private let animeFilters = ["with_genres": "16", "with_original_language": "ja"]
+/// TMDB ORs languages on a pipe.
+private let animeFilters = ["with_genres": "16", "with_original_language": animeLanguages.joined(separator: "|")]
 
 let moviePresets: [Preset] = [
     Preset(name: "Recommended Movies", type: .movie, filters: [
@@ -110,35 +111,35 @@ let homeShelves: [Preset] = {
 /// URL itself — so this app never constructs one. It only needs the labels and
 /// the id of the chosen player, mirroring `data/Streams.kt`.
 ///
-/// The id names the *provider* and the label names the *slot*, which are two
-/// different things wherever the lineups differ: anime leads with vidnest where
-/// everything else leads with vidlink, so both are "Main Player" to the viewer
-/// while being providers a preference can tell apart. The id strings are shared
-/// with the site and the TV app and must match them exactly.
+/// The id names the *provider* and the label its *position*, numbered as on the
+/// site. The id strings are shared with the site and the TV app and must match
+/// them exactly.
 struct PlayerChoice: Identifiable, Hashable, Sendable {
     let id: String
     let label: String
 }
 
-let playerVidlink = PlayerChoice(id: "vidlink", label: "Main Player")
-let playerVidsrcEmbed = PlayerChoice(id: "vidsrc-embed", label: "Alternate Player")
-let playerVidsrcTo = PlayerChoice(id: "vidsrc-to", label: "Backup Player")
-let playerVidnest = PlayerChoice(id: "vidnest", label: "Main Player")
-
-/// The same three lineups the site builds: anime leads with vidnest and drops
-/// vidsrc.to, films drop it too, and everything else gets all three. The two
-/// that move down a slot for anime are relabelled for the position they now
-/// hold and keep the provider ids they have elsewhere.
-func players(for type: MediaType, isAnime: Bool) -> [PlayerChoice] {
-    if isAnime {
-        return [
-            playerVidnest,
-            PlayerChoice(id: playerVidlink.id, label: "Alternate Player"),
-            PlayerChoice(id: playerVidsrcEmbed.id, label: "Backup Player"),
-        ]
+/// The same lineups the site builds. Anime follows `getAnimeServers`: ZokoAnime
+/// (which needs a MAL id), megaplay, vidnest's two sources, then vidlink — or
+/// vidlink second for a show the anime index doesn't hold. An anime whose ids
+/// can't be found plays from the general lineup. Films drop vidsrc.to.
+func players(for type: MediaType, isAnime: Bool, ids: AnimeIds?) -> [PlayerChoice] {
+    var lineup = type == .tv ? ["vidlink", "vidsrc-embed", "vidsrc-to"] : ["vidlink", "vidsrc-embed"]
+    if isAnime, let ids, ids.anilistId != nil {
+        lineup = (ids.malId == nil ? [] : ["zokoanime"]) + ["megaplay", "animepahe", "vidnest"]
+        lineup.insert("vidlink", at: ids.unmapped ? 1 : lineup.count)
     }
-    if type == .tv { return [playerVidlink, playerVidsrcEmbed, playerVidsrcTo] }
-    return [playerVidlink, playerVidsrcEmbed]
+    let numerals = ["I", "II", "III", "IV", "V"]
+    return zip(lineup, numerals).map { PlayerChoice(id: $0, label: "Player \($1)") }
+}
+
+/// Whether the player's page may replace itself with this address. An ad that
+/// sets `top.location` would otherwise take the film's place, so the page only
+/// ever moves within the site; the players themselves live in a frame.
+func staysOnSite(_ url: URL?) -> Bool {
+    guard let url else { return false }
+    if url.scheme == "about" { return true }
+    return url.scheme == "https" && url.host == URL(string: TmdbClient.siteURL)?.host
 }
 
 /// The chrome-less player page on the site. Building the URL here — rather than

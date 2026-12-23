@@ -5,9 +5,10 @@ import Foundation
 /// server-side, so no API token ships inside the app — and the proxy's CDN
 /// caching benefits this client too.
 ///
-/// Responses are memoised for the process lifetime. Browsing means a lot of
-/// back-and-forth between shelves and detail pages, and re-fetching every time
-/// is what makes an app feel sluggish.
+/// Responses are memoised for an hour. Browsing means a lot of back-and-forth
+/// between shelves and detail pages, and re-fetching every time is what makes an
+/// app feel sluggish — but a Mac app can stay open for days, so nothing is kept
+/// for good. An expired response still answers when the network can't.
 actor TmdbClient {
     static let shared = TmdbClient()
 
@@ -21,7 +22,10 @@ actor TmdbClient {
         return URLSession(configuration: config)
     }()
 
-    private var memo: [String: Data] = [:]
+    /// How long a response is reused before it is asked for again.
+    nonisolated static let freshFor: TimeInterval = 60 * 60
+
+    private var memo: [String: (data: Data, savedAt: Date)] = [:]
     private let decoder = JSONDecoder()
 
     private func data(path: String, query: [String: String] = [:]) async throws -> Data {
@@ -30,17 +34,27 @@ actor TmdbClient {
             components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
         }
         let url = components.url!
-        if let cached = memo[url.absoluteString] { return cached }
+        let kept = memo[url.absoluteString]
+        if let kept, Date().timeIntervalSince(kept.savedAt) < Self.freshFor { return kept.data }
 
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
+            // `no-store` marks an answer put together around a failed lookup,
+            // which must not be the one that sticks.
+            if http.value(forHTTPHeaderField: "Cache-Control")?.contains("no-store") != true {
+                if memo.count > 250 { memo.removeAll(keepingCapacity: true) }
+                memo[url.absoluteString] = (data, Date())
+            }
+            return data
+        } catch {
+            if let kept { return kept.data }
+            throw error
         }
-        if memo.count > 250 { memo.removeAll(keepingCapacity: true) }
-        memo[url.absoluteString] = data
-        return data
     }
 
     private func get<T: Decodable>(_ path: String, _ query: [String: String] = [:]) async throws -> T {
@@ -74,10 +88,13 @@ actor TmdbClient {
         return page.results
     }
 
-    /// TMDB id → AniList id, via the site's `/api/anime-id` handler. The anime
-    /// player is keyed by AniList id; nil means "use the TMDB players".
-    func anilistId(_ tmdbId: Int) async -> Int? {
-        guard let data = try? await data(path: "/api/anime-id/\(tmdbId)") else { return nil }
-        return (try? decoder.decode(AnimeIds.self, from: data))?.anilistId
+    /// TMDB id → anime ids, via the site's `/api/anime-id` handler. The anime
+    /// players are keyed by these; nil means "use the TMDB players".
+    ///
+    /// The type goes along because TMDB numbers films and series separately, and
+    /// the site searches by title only when it knows which of the two to ask.
+    func animeIds(_ type: MediaType, id: Int) async -> AnimeIds? {
+        guard let data = try? await data(path: "/api/anime-id/\(id)", query: ["type": type.rawValue]) else { return nil }
+        return try? decoder.decode(AnimeIds.self, from: data)
     }
 }

@@ -4,8 +4,9 @@ import SwiftUI
 /// most popular first, rather than two lists the user has to reconcile.
 struct SearchView: View {
     @State private var query = ""
-    @State private var results: [(item: MediaItem, type: MediaType)] = []
+    @State private var results: [MediaItem] = []
     @State private var searching = false
+    @State private var failed = false
     @FocusState private var typing: Bool
 
     private let columns = [GridItem(.adaptive(minimum: Metric.posterWidth), spacing: Metric.railGap)]
@@ -18,14 +19,17 @@ struct SearchView: View {
                 LoadingIndicator()
             } else if query.trimmingCharacters(in: .whitespaces).count < 2 {
                 EmptyStateView(symbol: "magnifyingglass", message: "Type at least two letters to search.")
+            } else if results.isEmpty && failed {
+                EmptyStateView(symbol: "wifi.exclamationmark", message: "Couldn't search. Check your connection.")
             } else if results.isEmpty {
                 EmptyStateView(symbol: "questionmark.circle", message: "No results for “\(query)”.")
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 26) {
-                        ForEach(results, id: \.item.id) { result in
-                            NavigationLink(value: Route.detail(result.type, result.item.id)) {
-                                PosterCard(item: result.item, type: result.type)
+                        ForEach(results, id: \.key) { item in
+                            let type = item.mediaType(fallback: .movie)
+                            NavigationLink(value: Route.detail(type, item.id)) {
+                                PosterCard(item: item, type: type)
                             }
                             .buttonStyle(.plain)
                         }
@@ -41,21 +45,32 @@ struct SearchView: View {
         .rootScreen()
         .task(id: query) {
             let trimmed = query.trimmingCharacters(in: .whitespaces)
-            guard trimmed.count >= 2 else { results = []; return }
+            guard trimmed.count >= 2 else {
+                results = []
+                searching = false
+                failed = false
+                return
+            }
+            searching = true
             // Debounce: a new keystroke cancels this task before the sleep ends.
             try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
 
-            searching = true
-            async let movies = TmdbClient.shared.search(.movie, query: trimmed)
-            async let shows = TmdbClient.shared.search(.tv, query: trimmed)
-            let merged = ((try? await movies.results) ?? []).map { ($0, MediaType.movie) }
-                + ((try? await shows.results) ?? []).map { ($0, MediaType.tv) }
-            results = merged
-                .filter { $0.0.posterPath != nil }
-                .sorted { $0.0.popularity > $1.0.popularity }
-                .map { (item: $0.0, type: $0.1) }
-            searching = false
+            while !Task.isCancelled {
+                async let films = TmdbClient.shared.search(.movie, query: trimmed)
+                async let series = TmdbClient.shared.search(.tv, query: trimmed)
+                let (movies, shows) = (try? await films, try? await series)
+                // Replaced by a newer search while waiting: its results are the
+                // ones to show, and these would land on top of them.
+                guard !Task.isCancelled else { return }
+
+                results = ((movies?.results ?? []).stamped(.movie) + (shows?.results ?? []).stamped(.tv))
+                    .filter { $0.posterPath != nil }
+                    .sorted { $0.popularity > $1.popularity }
+                searching = false
+                failed = movies == nil || shows == nil
+                guard failed else { return }
+                try? await Task.sleep(for: .seconds(5))
+            }
         }
     }
 

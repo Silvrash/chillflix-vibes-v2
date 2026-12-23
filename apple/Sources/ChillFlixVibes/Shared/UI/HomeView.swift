@@ -3,7 +3,9 @@ import SwiftUI
 struct HomeView: View {
     @State private var trending: [MediaItem] = []
     @State private var failed = false
+    @State private var attempt = 0
     @ObservedObject private var watched = WatchStore.shared
+    @ObservedObject private var freshness = Freshness.shared
 
     var body: some View {
         GeometryReader { proxy in
@@ -44,8 +46,9 @@ struct HomeView: View {
         // between them is what is inset by the status bar, and a scroll view
         // can only ignore an inset its parent has room for.
         .ignoresSafeArea(edges: .top)
-        .task {
-            do { trending = try await TmdbClient.shared.trending() } catch { failed = true }
+        .task(id: [attempt, freshness.stamp]) {
+            failed = false
+            do { trending = try await TmdbClient.shared.trending() } catch { if !Task.isCancelled { failed = true } }
         }
     }
 
@@ -55,7 +58,8 @@ struct HomeView: View {
         } else if failed {
             EmptyStateView(
                 symbol: "wifi.exclamationmark",
-                message: "Couldn't reach ChillFlixVibes. Check your connection."
+                message: "Couldn't reach ChillFlixVibes. Check your connection.",
+                retry: { attempt += 1 }
             )
             .frame(height: height)
         } else {
@@ -163,7 +167,7 @@ struct HeroBanner: View {
         let last = WatchStore.shared.lastWatched(type, item.id)
         return .play(PlaybackTarget(
             type: type, id: item.id, title: item.displayTitle,
-            season: last.season, episode: last.episode,
+            season: last.season, episode: last.episode, isAnime: item.isAnime,
             posterPath: item.posterPath, backdropPath: item.backdropPath
         ))
     }
@@ -278,6 +282,10 @@ struct BrowseView: View {
     @State private var loading = true
     @State private var page = 1
     @State private var totalPages = 1
+    @State private var failed = false
+
+    /// TMDB refuses any page past this, whatever total it reports.
+    private static let maxPage = 500
 
     private var selection: BrowseSelection {
         chosen
@@ -342,6 +350,7 @@ struct BrowseView: View {
         .task(id: selection) {
             page = 1
             items = []
+            failed = false
             await loadPage()
         }
         .task(id: page) {
@@ -391,12 +400,14 @@ struct BrowseView: View {
         case .movies: "Browse the film catalogue by category, genre and era."
         case .tv: "Browse the series catalogue by category, genre and era."
         // Not "series": this section's categories include anime films.
-        case .anime: "Browse Japanese animation by category, genre and era."
+        case .anime: "Browse anime by category, genre and era."
         }
     }
 
     @ViewBuilder private var grid: some View {
-        if loading && items.isEmpty {
+        if items.isEmpty && failed {
+            EmptyStateView(symbol: "wifi.exclamationmark", message: "Couldn't load these titles. Check your connection.")
+        } else if loading && items.isEmpty {
             LoadingIndicator()
         } else if items.isEmpty {
             EmptyStateView(symbol: "film", message: "No titles match these filters.")
@@ -430,14 +441,24 @@ struct BrowseView: View {
 
     private func loadPage() async {
         loading = true
-        if let response = try? await TmdbClient.shared.discover(selection.preset.type, filters: selection.filters, page: page) {
-            // De-dupe: TMDB repeats titles across pages when sorting by
-            // popularity, and duplicate ids break a ForEach.
-            let seen = Set(items.map(\.id))
-            items += response.results.filter { !seen.contains($0.id) }
-            totalPages = response.totalPages
+        // The same page until it arrives: moving on from a failed one would
+        // leave its titles out, and nothing would ask for it again.
+        while !Task.isCancelled {
+            let response = try? await TmdbClient.shared.discover(selection.preset.type, filters: selection.filters, page: page)
+            guard !Task.isCancelled else { return }
+            if let response {
+                // De-dupe: TMDB repeats titles across pages when sorting by
+                // popularity, and duplicate ids break a ForEach.
+                let seen = Set(items.map(\.id))
+                items += response.results.filter { !seen.contains($0.id) }
+                totalPages = min(response.totalPages, Self.maxPage)
+                failed = false
+                loading = false
+                return
+            }
+            failed = true
+            try? await Task.sleep(for: .seconds(5))
         }
-        loading = false
     }
 }
 

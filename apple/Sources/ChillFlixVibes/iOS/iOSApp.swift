@@ -19,6 +19,9 @@ struct ChillFlixVibesApp: App {
                 .preferredColorScheme(.dark)
                 .tint(.white)
                 .task { await account.restore() }
+                .onReceive(NotificationCenter.default.publisher(for: appBecameActive)) { _ in
+                    Task { await account.retryRestore() }
+                }
                 .alert("Something went wrong", isPresented: Binding(get: { account.failure != nil }, set: { if !$0 { account.failure = nil } })) {
                     Button("OK", role: .cancel) {}
                 } message: {
@@ -36,16 +39,15 @@ struct RootTabs: View {
     @State private var tab: Section = .home
     /// A route to push onto the chosen tab once it exists — see `openFromLaunchArguments`.
     @State private var pending: Route?
-    @State private var path = NavigationPath()
 
     var body: some View {
         TabView(selection: $tab) {
-            Tab("Home", systemImage: "house", value: .home) { stack { HomeView() } }
-            Tab("Browse", systemImage: "square.grid.2x2", value: .browse) { stack { BrowseTab() } }
-            Tab("My Stuff", systemImage: "person.crop.circle", value: .account) { stack { AccountTab() } }
+            Tab("Home", systemImage: "house", value: .home) { TabStack(active: tab == .home, pending: $pending) { HomeView() } }
+            Tab("Browse", systemImage: "square.grid.2x2", value: .browse) { TabStack(active: tab == .browse, pending: $pending) { BrowseTab() } }
+            Tab("My Stuff", systemImage: "person.crop.circle", value: .account) { TabStack(active: tab == .account, pending: $pending) { AccountTab() } }
             // The search role is what pulls it out of the row: the system
             // draws it as its own button beside the bar.
-            Tab(value: .search, role: .search) { stack { SearchView() } }
+            Tab(value: .search, role: .search) { TabStack(active: tab == .search, pending: $pending) { SearchView() } }
         }
         .onAppear(perform: openFromLaunchArguments)
     }
@@ -90,17 +92,26 @@ struct RootTabs: View {
         default: break
         }
     }
+}
 
-    /// Every tab is its own stack, so going back inside Movies never lands on
-    /// something pushed from Home, and each keeps its place when tabs change.
-    private func stack<Root: View>(@ViewBuilder _ root: () -> Root) -> some View {
+/// Every tab is its own stack, so going back inside Movies never lands on
+/// something pushed from Home, and each keeps its place when tabs change.
+///
+/// A view rather than a function on `RootTabs` because the path has to be this
+/// tab's own: one path held above the tabs is one path in all of them.
+private struct TabStack<Root: View>: View {
+    /// Whether this is the tab on screen, and so the one a pending route is for.
+    let active: Bool
+    @Binding var pending: Route?
+    @ViewBuilder let root: () -> Root
+
+    @State private var path = NavigationPath()
+
+    var body: some View {
         NavigationStack(path: $path) {
             root()
-                .onChange(of: pending, initial: true) { _, route in
-                    guard let route else { return }
-                    path.append(route)
-                    pending = nil
-                }
+                .onChange(of: pending, initial: true) { openPending() }
+                .onChange(of: active) { openPending() }
                 .navigationDestination(for: Route.self) { route in
                     switch route {
                     case let .detail(type, id): DetailView(type: type, id: id)
@@ -113,5 +124,11 @@ struct RootTabs: View {
                     }
                 }
         }
+    }
+
+    private func openPending() {
+        guard active, let route = pending else { return }
+        path.append(route)
+        pending = nil
     }
 }

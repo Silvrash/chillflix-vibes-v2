@@ -397,7 +397,7 @@ struct MediaShelf: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: Metric.railGap) {
-                        ForEach(items) { item in
+                        ForEach(items, id: \.key) { item in
                             NavigationLink(value: Route.detail(item.mediaType(fallback: fallback), item.id)) {
                                 PosterCard(item: item, type: item.mediaType(fallback: fallback))
                             }
@@ -465,6 +465,7 @@ struct PresetShelf: View {
     let preset: Preset
     @State private var items: [MediaItem] = []
     @State private var loaded = false
+    @ObservedObject private var freshness = Freshness.shared
 
     var body: some View {
         Group {
@@ -474,10 +475,9 @@ struct PresetShelf: View {
                 MediaShelf(title: preset.name, items: items, fallback: preset.type)
             }
         }
-        .task {
-            guard !loaded else { return }
-            items = (try? await TmdbClient.shared.discover(preset.type, filters: preset.filters).results) ?? []
-            loaded = true
+        .task(id: freshness.stamp) {
+            if let page = try? await TmdbClient.shared.discover(preset.type, filters: preset.filters) { items = page.results }
+            if !Task.isCancelled { loaded = true }
         }
     }
 }
@@ -497,6 +497,8 @@ struct LoadingIndicator: View {
 struct EmptyStateView: View {
     let symbol: String
     let message: String
+    /// Set on a failed state, where asking again is the way out of it.
+    var retry: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 12) {
@@ -507,6 +509,11 @@ struct EmptyStateView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Palette.muted)
                 .multilineTextAlignment(.center)
+            if let retry {
+                Button(action: retry) { ActionLabel(symbol: "arrow.clockwise", title: "Try again") }
+                    .buttonStyle(GlassButtonStyle())
+                    .padding(.top, 4)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(Metric.gutter)

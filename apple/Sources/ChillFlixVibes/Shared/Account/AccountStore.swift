@@ -12,6 +12,7 @@ final class AccountStore: ObservableObject {
     static let shared = AccountStore()
 
     private static let keychainAccount = "tmdb-session"
+    private static let profileAccount = "tmdb-profile"
 
     @Published private(set) var profile: AccountProfile?
     /// False until the stored session has been checked, so nothing flashes the
@@ -28,11 +29,25 @@ final class AccountStore: ObservableObject {
 
     /// At launch: pick up the session from the last run, if any, and confirm
     /// the server still honours it.
+    ///
+    /// The last known profile is shown while that is being asked, and kept if
+    /// the answer can't be had: opening the app before the Wi-Fi is up is not
+    /// being signed out.
     func restore() async {
         defer { ready = true }
         guard let sealed = Keychain.read(Self.keychainAccount) else { return }
         await AccountClient.shared.use(session: sealed)
+        if let saved = Keychain.read(Self.profileAccount) {
+            profile = try? JSONDecoder().decode(AccountProfile.self, from: Data(saved.utf8))
+        }
         await refreshProfile()
+    }
+
+    /// Asks again on the way back to the app, for a session whose owner isn't
+    /// known yet because the first check never got through.
+    func retryRestore() async {
+        guard ready, !busy, profile == nil else { return }
+        await restore()
     }
 
     func signIn() async {
@@ -67,6 +82,7 @@ final class AccountStore: ObservableObject {
 
     private func forget() {
         Keychain.delete(Self.keychainAccount)
+        Keychain.delete(Self.profileAccount)
         Task { await AccountClient.shared.use(session: nil) }
         profile = nil
         revision += 1
@@ -77,7 +93,11 @@ final class AccountStore: ObservableObject {
             let profile = try await AccountClient.shared.me()
             // A 200 with `signedIn: false` is the server saying the sealed
             // session no longer opens: expired, or its secret rotated.
-            if let profile { self.profile = profile } else { forget() }
+            guard let profile else { return forget() }
+            self.profile = profile
+            if let data = try? JSONEncoder().encode(profile) {
+                Keychain.write(String(decoding: data, as: UTF8.self), account: Self.profileAccount)
+            }
         } catch AccountError.signedOut {
             forget()
         } catch {

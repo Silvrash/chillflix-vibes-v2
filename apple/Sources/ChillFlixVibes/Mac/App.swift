@@ -140,6 +140,9 @@ struct ContentView: View {
         // store is `ready` only once the keychain has been checked, so no
         // account control renders in the wrong state on the way in.
         .task { await account.restore() }
+        .onReceive(NotificationCenter.default.publisher(for: appBecameActive)) { _ in
+            Task { await account.retryRestore() }
+        }
         .alert("Something went wrong", isPresented: Binding(get: { account.failure != nil }, set: { if !$0 { account.failure = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {

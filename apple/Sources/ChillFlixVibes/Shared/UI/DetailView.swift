@@ -8,6 +8,9 @@ struct DetailView: View {
     @State private var recommendations: [MediaItem] = []
     @State private var episodes: [Episode] = []
     @State private var season = 1
+    @State private var failed = false
+    @State private var attempt = 0
+    @ObservedObject private var freshness = Freshness.shared
 
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -37,6 +40,13 @@ struct DetailView: View {
                         MediaShelf(title: "Recommended", items: recommendations, fallback: type)
                     }
                     .padding(.bottom, 36)
+                } else if failed {
+                    EmptyStateView(
+                        symbol: "wifi.exclamationmark",
+                        message: "Couldn't load this title. Check your connection and try again.",
+                        retry: { attempt += 1 }
+                    )
+                    .frame(height: proxy.size.height)
                 } else {
                     LoadingIndicator().frame(height: proxy.size.height)
                 }
@@ -59,11 +69,17 @@ struct DetailView: View {
         #else
         .navigationTitle(details?.displayTitle ?? "")
         #endif
-        .task {
-            details = try? await TmdbClient.shared.details(type, id: id)
-            recommendations = (try? await TmdbClient.shared.recommendations(type, id: id)) ?? []
+        .task(id: [attempt, freshness.stamp]) {
+            failed = false
+            do {
+                details = try await TmdbClient.shared.details(type, id: id)
+            } catch {
+                if !Task.isCancelled { failed = true }
+                return
+            }
+            if let titles = try? await TmdbClient.shared.recommendations(type, id: id) { recommendations = titles }
         }
-        .task(id: season) {
+        .task(id: [season, attempt, freshness.stamp]) {
             guard type == .tv else { return }
             episodes = (try? await TmdbClient.shared.season(tvId: id, number: season))?.episodes ?? []
         }
@@ -279,7 +295,7 @@ struct DetailView: View {
     /// "Resume S2 · E4" when they've started it before, "Play" otherwise.
     private var resumeLabel: String {
         let last = WatchStore.shared.lastWatched(type, id)
-        let started = WatchStore.shared.continueWatching.contains { $0.id == id && $0.type == type.rawValue }
+        let started = WatchStore.shared.hasStarted(type, id)
         if type != .tv { return started ? "Resume" : "Play" }
         return started ? "Resume S\(last.season) · E\(last.episode)" : "Play S1 · E1"
     }
