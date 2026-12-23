@@ -1,6 +1,9 @@
 package com.chillflixvibes.tv.data
 
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 /**
  * Curated discover filters — a port of `lib/presets.ts` so the TV app browses
@@ -11,10 +14,13 @@ data class Preset(val name: String, val type: MediaType, val filters: Map<String
 
 private val currentYear: Int = Calendar.getInstance().get(Calendar.YEAR)
 
-/** Japanese animation, the same way the web app defines it. */
+/** Today, as TMDB spells a date. Keeps announced titles off the "newest" shelves. */
+fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+/** Anime, the same way the web app defines it. TMDB ORs languages on a pipe. */
 val ANIME_FILTERS = mapOf(
     "with_genres" to "16",
-    "with_original_language" to "ja",
+    "with_original_language" to ANIME_LANGUAGES.joinToString("|"),
 )
 
 val MOVIE_PRESETS: List<Preset> = listOf(
@@ -72,7 +78,9 @@ val MOVIE_PRESETS: List<Preset> = listOf(
     Preset(
         "Romantic Comedies", MediaType.MOVIE, mapOf(
             "with_genres" to "10749,35",
-            "sort_by" to "release_date.desc",
+            "sort_by" to "primary_release_date.desc",
+            "primary_release_date.lte" to today(),
+            "vote_count.gte" to "50",
         )
     ),
     Preset(
@@ -108,6 +116,8 @@ val MOVIE_PRESETS: List<Preset> = listOf(
     Preset(
         "Underrated Hidden Gems", MediaType.MOVIE, mapOf(
             "sort_by" to "vote_average.desc",
+            // Without a floor the shelf is led by films with a single 10/10 vote.
+            "vote_count.gte" to "50",
             "vote_count.lte" to "100",
             "primary_release_date.gte" to "${currentYear - 13}-01-01",
         )
@@ -171,6 +181,8 @@ val TV_PRESETS: List<Preset> = listOf(
         "Romantic Comedies on TV", MediaType.TV, mapOf(
             "with_genres" to "10749,35",
             "sort_by" to "first_air_date.desc",
+            "first_air_date.lte" to today(),
+            "vote_count.gte" to "50",
         )
     ),
     Preset(
@@ -190,6 +202,7 @@ val TV_PRESETS: List<Preset> = listOf(
     Preset(
         "Hidden Gem Series", MediaType.TV, mapOf(
             "sort_by" to "vote_average.desc",
+            "vote_count.gte" to "50",
             "vote_count.lte" to "100",
             "first_air_date.gte" to "${currentYear - 13}-01-01",
         )
@@ -213,7 +226,7 @@ val ANIME_PRESETS: List<Preset> = listOf(
         "New Anime Seasons", MediaType.TV, ANIME_FILTERS + mapOf(
             "sort_by" to "first_air_date.desc",
             "vote_count.gte" to "20",
-            "first_air_date.lte" to "$currentYear-12-31",
+            "first_air_date.lte" to today(),
         )
     ),
     Preset(

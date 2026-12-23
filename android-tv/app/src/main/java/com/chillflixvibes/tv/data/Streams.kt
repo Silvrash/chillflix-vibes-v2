@@ -13,16 +13,22 @@ package com.chillflixvibes.tv.data
  */
 data class Player(
     val id: String,
-    val label: String,
-    val host: String,
-    val movieUrl: (Int) -> String,
-    val episodeUrl: (Int, Int, Int) -> String,
+    /** Assigned by [numbered] from where the player sits in the lineup. */
+    val label: String = "",
+    /**
+     * The provider's own addresses, for the direct route. Null for the players
+     * keyed by an anime id: those number episodes per AniList entry, and only
+     * the site knows how to turn a TMDB episode into one, so they always go
+     * through `/embed`.
+     */
+    val movieUrl: ((Int) -> String)? = null,
+    val episodeUrl: ((Int, Int, Int) -> String)? = null,
 )
 
 /**
  * Provider ids, not slot ids: each names one provider wherever it sits, so a
  * stored preference goes on meaning the same provider after a reorder, and an
- * anime lineup — which leads with vidnest where every other lineup leads with
+ * anime lineup — which leads with ZokoAnime where every other lineup leads with
  * vidlink — is distinguishable from one that leads with vidlink rather than
  * both reading as "the first one".
  *
@@ -30,13 +36,16 @@ data class Player(
  * in `Data/Catalogue.swift` in the Mac app. They travel between the three as
  * `?player=`, so they cannot drift apart.
  *
- * The labels stay slot-based: the viewer picks a position in the lineup, and
- * which provider sits there is not something to put on a button.
+ * The labels are the position, numbered as on the site: which provider sits
+ * there is not something to put on a button.
  */
 const val PLAYER_VIDLINK = "vidlink"
 const val PLAYER_VIDSRC_EMBED = "vidsrc-embed"
 const val PLAYER_VIDSRC_TO = "vidsrc-to"
 const val PLAYER_VIDNEST = "vidnest"
+const val PLAYER_ANIMEPAHE = "animepahe"
+const val PLAYER_ZOKOANIME = "zokoanime"
+const val PLAYER_MEGAPLAY = "megaplay"
 
 private const val LANGUAGE = "en"
 
@@ -49,47 +58,43 @@ private const val VIDLINK_OPTIONS =
 // id keeps the old name because stored preferences and the site both use it.
 private val VidSrcEmbed = Player(
     id = PLAYER_VIDSRC_EMBED,
-    label = "Alternate Player",
-    host = "vidsrc.sh",
     movieUrl = { id -> "https://vidsrc.sh/embed/movie?tmdb=$id&ds_lang=$LANGUAGE" },
     episodeUrl = { id, s, e -> "https://vidsrc.sh/embed/tv?tmdb=$id&season=$s&episode=$e&ds_lang=$LANGUAGE" },
 )
 
 private val VidLink = Player(
     id = PLAYER_VIDLINK,
-    label = "Main Player",
-    host = "vidlink.pro",
     movieUrl = { id -> "https://vidlink.pro/movie/$id?$VIDLINK_OPTIONS" },
     episodeUrl = { id, s, e -> "https://vidlink.pro/tv/$id/$s/$e?$VIDLINK_OPTIONS" },
 )
 
 private val VidSrcTo = Player(
     id = PLAYER_VIDSRC_TO,
-    label = "Backup Player",
-    host = "vidsrc.to",
     movieUrl = { id -> "https://vidsrc.to/embed/movie/$id?ds_lang=$LANGUAGE" },
     episodeUrl = { id, s, e -> "https://vidsrc.to/embed/tv/$id/$s/$e?ds_lang=$LANGUAGE" },
 )
 
-/** vidnest's anime player, keyed by AniList id with an explicit sub track. */
-private fun vidnestAnime(anilistId: Int) = Player(
-    id = PLAYER_VIDNEST,
-    label = "Main Player",
-    host = "vidnest.fun",
-    movieUrl = { "https://vidnest.fun/anime/$anilistId/1/sub" },
-    episodeUrl = { _, _, e -> "https://vidnest.fun/anime/$anilistId/$e/sub" },
-)
+private val NUMERALS = listOf("I", "II", "III", "IV", "V")
 
-fun playersFor(type: MediaType, isAnime: Boolean, anilistId: Int?): List<Player> = when {
-    // Anime leads with vidnest, then the TMDB-keyed players. The two below move
-    // down a slot and are relabelled for it, but keep the ids they have
-    // everywhere else: the label is the position, the id is the provider.
-    isAnime && anilistId != null -> listOf(
-        vidnestAnime(anilistId),
-        VidLink.copy(label = "Alternate Player"),
-        VidSrcEmbed.copy(label = "Backup Player"),
-    )
-    type == MediaType.TV -> listOf(VidLink, VidSrcEmbed, VidSrcTo)
+private fun numbered(vararg players: Player): List<Player> =
+    players.mapIndexed { index, player -> player.copy(label = "Player ${NUMERALS[index]}") }
+
+/**
+ * The lineup for a title. Anime follows `getAnimeServers` on the site: ZokoAnime
+ * (which needs a MAL id), megaplay, vidnest's two sources, then vidlink — or
+ * vidlink second for a show the anime index doesn't hold.
+ */
+fun playersFor(type: MediaType, isAnime: Boolean, ids: AnimeIds?): List<Player> {
+    if (isAnime && ids?.anilistId != null) {
+        val anime = listOfNotNull(
+            Player(PLAYER_ZOKOANIME).takeIf { ids.malId != null },
+            Player(PLAYER_MEGAPLAY),
+            Player(PLAYER_ANIMEPAHE),
+            Player(PLAYER_VIDNEST),
+        )
+        val at = if (ids.unmapped) 1 else anime.size
+        return numbered(*(anime.take(at) + VidLink + anime.drop(at)).toTypedArray())
+    }
     // Movies drop the least reliable provider.
-    else -> listOf(VidLink, VidSrcEmbed)
+    return if (type == MediaType.TV) numbered(VidLink, VidSrcEmbed, VidSrcTo) else numbered(VidLink, VidSrcEmbed)
 }

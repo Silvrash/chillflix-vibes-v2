@@ -66,9 +66,9 @@ class WatchStore(context: Context) {
      * Null is "no preference yet", and deliberately not a provider: the caller
      * reads an id it cannot find in the current lineup as that lineup's own
      * first player, so a null opens whichever provider leads the lineup in
-     * front of it — vidlink normally, vidnest on an anime one. Naming vidlink
+     * front of it — vidlink normally, ZokoAnime on an anime one. Naming vidlink
      * here instead would open anime on vidlink, since vidlink IS in the anime
-     * lineup, one slot down. An old, numeric value reads as null the same way.
+     * lineup, further down. An old, numeric value reads as null the same way.
      */
     var preferredPlayer: String?
         get() = runCatching { prefs.getString(PREFERRED_SERVER, null) }.getOrNull()

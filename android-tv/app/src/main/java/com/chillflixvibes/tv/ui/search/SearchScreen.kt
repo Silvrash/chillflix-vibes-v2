@@ -43,6 +43,7 @@ import com.chillflixvibes.tv.data.MediaItem
 import com.chillflixvibes.tv.data.MediaType
 import com.chillflixvibes.tv.data.TmdbImage
 import com.chillflixvibes.tv.data.TmdbRepository
+import com.chillflixvibes.tv.data.attempt
 import com.chillflixvibes.tv.ui.components.FocusableCard
 import com.chillflixvibes.tv.ui.components.Loading
 import com.chillflixvibes.tv.ui.components.ScreenPadding
@@ -80,6 +81,7 @@ fun SearchScreen(
     var fieldFocused by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<Pair<MediaItem, MediaType>>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { fieldFocus.requestFocusWhenReady() }
 
@@ -88,18 +90,27 @@ fun SearchScreen(
         if (trimmed.length < 2) {
             results = emptyList()
             loading = false
+            failed = false
             return@LaunchedEffect
         }
-        delay(400) // debounce: cancelled by the next keystroke
         loading = true
-        val movies = runCatching { repo.search(MediaType.MOVIE, trimmed).results }.getOrDefault(emptyList())
-        val shows = runCatching { repo.search(MediaType.TV, trimmed).results }.getOrDefault(emptyList())
-        // Merge both result sets into one grid, most popular first, and drop
-        // entries with no artwork — a poster wall of grey boxes is useless.
-        results = (movies.map { it to MediaType.MOVIE } + shows.map { it to MediaType.TV })
-            .filter { (item, _) -> item.posterPath != null }
-            .sortedByDescending { (item, _) -> item.popularity }
-        loading = false
+        delay(400) // debounce: cancelled by the next keystroke
+        while (true) {
+            val movies = attempt { repo.search(MediaType.MOVIE, trimmed).results }
+            val shows = attempt { repo.search(MediaType.TV, trimmed).results }
+            // Merge both result sets into one grid, most popular first, and drop
+            // entries with no artwork — a poster wall of grey boxes is useless.
+            results = (
+                movies.getOrDefault(emptyList()).map { it to MediaType.MOVIE } +
+                    shows.getOrDefault(emptyList()).map { it to MediaType.TV }
+                )
+                .filter { (item, _) -> item.posterPath != null }
+                .sortedByDescending { (item, _) -> item.popularity }
+            loading = false
+            failed = movies.isFailure || shows.isFailure
+            if (!failed) break
+            delay(5_000) // no connection, most likely: ask again until it is back
+        }
     }
 
     Column(modifier.fillMaxSize().background(Background).padding(top = topInset)) {
@@ -145,6 +156,7 @@ fun SearchScreen(
         when {
             loading && results.isEmpty() -> Loading()
             query.trim().length < 2 -> Hint("Type at least two letters to search.")
+            results.isEmpty() && failed -> Hint("Couldn't search. Check the TV's connection.")
             results.isEmpty() -> Hint("No results for \"${query.trim()}\".")
             else -> LazyVerticalGrid(
                 columns = GridCells.Adaptive(150.dp),

@@ -5,14 +5,17 @@ focusable rows and grids. The D-pad moves a focus ring — there is no mouse
 cursor anywhere in browse, search or the episode picker, which is the whole
 point of this app existing alongside the website.
 
-Only **playback** runs in a WebView, because the stream providers are embed
+Only **playback** runs in a browser engine, because the stream providers are embed
 pages rather than direct video URLs. That part is wrapped in a native control
-panel (player switching, episode strip, exit) so the remote still works.
+panel (player switching, episode strip, exit) so the remote still works. The
+engine is GeckoView, bundled in the APK: the system WebView on older TVs is too
+old to run the players. It makes the APK about 68 MB, compressed. Keep it under
+100 MB, GitHub's limit for a file, because the site serves it from `public/`.
 
 ```
 MainActivity ──► Compose UI ──► /api/tmdb proxy on your deployment ──► TMDB
      │
-     └─► PlayerActivity ──► WebView ──► embed provider
+     └─► PlayerActivity ──► GeckoView ──► the site's /embed page ──► embed provider
 ```
 
 ## 1. Point it at your deployment

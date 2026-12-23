@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -21,6 +22,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,15 +33,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,14 +53,18 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.MediaSession
 import com.chillflixvibes.tv.R
 import com.chillflixvibes.tv.data.Episode
 import com.chillflixvibes.tv.data.MediaType
@@ -62,7 +72,9 @@ import com.chillflixvibes.tv.data.TmdbImage
 import com.chillflixvibes.tv.data.TmdbRepository
 import com.chillflixvibes.tv.data.WatchEntry
 import com.chillflixvibes.tv.data.WatchStore
+import com.chillflixvibes.tv.data.attempt
 import com.chillflixvibes.tv.data.playersFor
+import com.chillflixvibes.tv.ui.components.ErrorState
 import com.chillflixvibes.tv.ui.components.FocusableCard
 import com.chillflixvibes.tv.ui.components.LoadState
 import com.chillflixvibes.tv.ui.components.Loading
@@ -74,7 +86,9 @@ import com.chillflixvibes.tv.ui.components.requestFocusWhenReady
 import com.chillflixvibes.tv.ui.theme.Accent
 import com.chillflixvibes.tv.ui.theme.ChillFlixTheme
 import com.chillflixvibes.tv.ui.theme.Muted
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Full-screen playback.
@@ -148,27 +162,43 @@ private fun PlayerScreen(
     var surface by remember { mutableStateOf<View?>(null) }
     var showHint by remember { mutableStateOf(true) }
 
-    // Stepping back past episode 1 lands on the previous season's finale once
-    // that season's episode list arrives.
-    var pendingLastEpisode by remember { mutableStateOf(false) }
+    // What the page is doing, as far as it tells us. Shared with the surface so
+    // a press from the controls panel counts as the viewer taking over too.
+    val playback = remember { PlaybackSignals() }
+
+    // One Previous/Next at a time: each has to look the episode up first.
+    val scope = rememberCoroutineScope()
+    var stepping by remember { mutableStateOf<Job?>(null) }
 
     val detailsState = rememberLoad(type, id) { repo.details(type, id) }
     val details = (detailsState as? LoadState.Success)?.value
 
-    val anilistState = rememberLoad(id, details?.isAnime) {
-        if (details?.isAnime == true) repo.anilistId(id) else null
+    val animeState = rememberLoad(type, id, details?.isAnime) {
+        if (details?.isAnime == true) repo.animeIds(type, id) else null
     }
-    val anilistId = (anilistState as? LoadState.Success)?.value
+    val animeIds = (animeState as? LoadState.Success)?.value
+    val anilistId = animeIds?.anilistId
 
     val seasonState = rememberLoad(id, season, isSeries) {
-        if (isSeries) runCatching { repo.season(id, season) }.getOrNull() else null
+        if (isSeries) attempt { repo.season(id, season) }.getOrNull() else null
     }
     val episodes = (seasonState as? LoadState.Success)?.value?.episodes.orEmpty()
 
-    LaunchedEffect(episodes) {
-        if (pendingLastEpisode && episodes.isNotEmpty()) {
-            episode = episodes.last().episodeNumber
-            pendingLastEpisode = false
+    val step: (Boolean) -> Unit = { forward ->
+        val current = details
+        if (current != null && stepping?.isActive != true) {
+            stepping = scope.launch {
+                attempt { repo.neighbour(current, season, episode, forward) }
+                    .onSuccess { target ->
+                        if (target != null) {
+                            season = target.first
+                            episode = target.second
+                        } else {
+                            context.toast(if (forward) "That's the latest episode" else "That's the first episode")
+                        }
+                    }
+                    .onFailure { context.toast("Couldn't load the episode list. Check the TV's connection.") }
+            }
         }
     }
 
@@ -197,9 +227,9 @@ private fun PlayerScreen(
 
     // Anime resolves to a different provider, so hold playback until the
     // AniList lookup settles rather than briefly loading the wrong player.
-    val waitingForAnime = details?.isAnime == true && anilistState is LoadState.Loading
-    val players = remember(details, anilistId) {
-        playersFor(type, details?.isAnime == true, anilistId)
+    val waitingForAnime = details?.isAnime == true && animeState is LoadState.Loading
+    val players = remember(details?.isAnime, animeIds) {
+        playersFor(type, details?.isAnime == true, animeIds)
     }
     var preferredPlayer by remember { mutableStateOf(store.preferredPlayer) }
     // A provider that isn't in this lineup (anime has its own), and no stored
@@ -217,22 +247,25 @@ private fun PlayerScreen(
     var useProxy by remember { mutableStateOf(store.useProxy) }
     val player = players[activeIndex]
     val url = remember(siteUrl, type, id, season, episode, activeIndex, anilistId, isSeries, useProxy, player) {
-        if (useProxy) {
-            buildString {
+        val direct = when {
+            useProxy -> null
+            isSeries -> player.episodeUrl?.invoke(id, season, episode)
+            else -> player.movieUrl?.invoke(id)
+        }
+        // Straight to the provider: nothing of ours has to run first. The anime
+        // players have no such address and go through the site either way.
+        direct
+            ?: buildString {
                 // Selected by stable id; `server` stays for older site deploys.
                 append("$siteUrl/embed/${type.slug}/$id?player=${player.id}&server=$activeIndex")
                 if (isSeries) append("&season=$season&episode=$episode")
                 if (anilistId != null) append("&anilist=$anilistId")
             }
-        } else {
-            // Straight to the provider: nothing of ours has to run first.
-            if (isSeries) player.episodeUrl(id, season, episode) else player.movieUrl(id)
-        }
     }
     LaunchedEffect(url) { Log.i(PlayerActivity.TAG, "loading $url") }
 
     BackHandler {
-        if (overlayVisible) onExit() else overlayVisible = true
+        if (overlayVisible || detailsState is LoadState.Failed) onExit() else overlayVisible = true
     }
 
     // Focus follows the overlay. Releasing the surface's focus doesn't grant it
@@ -246,18 +279,24 @@ private fun PlayerScreen(
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        if (details == null || waitingForAnime) {
+        if (detailsState is LoadState.Failed) {
+            ErrorState(
+                "Couldn't load this title. Check the TV's connection and try again.",
+                onRetry = detailsState.retry,
+            )
+        } else if (details == null || waitingForAnime) {
             Loading()
         } else {
             EmbedWebView(
                 pageUrl = url,
+                playback = playback,
                 focusable = !overlayVisible,
                 onSurfaceReady = { surface = it },
                 modifier = Modifier.fillMaxSize(),
             )
         }
 
-        if (showHint && !overlayVisible) {
+        if (showHint && !overlayVisible && details != null) {
             Text(
                 "OK plays and pauses  ·  Back for players and episodes",
                 style = MaterialTheme.typography.labelLarge,
@@ -284,7 +323,10 @@ private fun PlayerScreen(
                 episodes = episodes,
                 serverNames = players.map { it.label },
                 activeServer = activeIndex,
-                onPlayPause = { surface?.tapCentre() },
+                onPlayPause = {
+                    playback.pressed = true
+                    surface?.tapCentre()
+                },
                 onSeekBack = { repeat(3) { surface?.sendKey(KeyEvent.KEYCODE_DPAD_LEFT) } },
                 onSeekForward = { repeat(3) { surface?.sendKey(KeyEvent.KEYCODE_DPAD_RIGHT) } },
                 useProxy = useProxy,
@@ -297,34 +339,38 @@ private fun PlayerScreen(
                     store.preferredPlayer = players[index].id
                 },
                 onEpisode = { number ->
+                    stepping?.cancel()
                     episode = number
                     overlayVisible = false
                 },
-                onPrevious = {
-                    when {
-                        episode > 1 -> episode -= 1
-                        season > 1 -> {
-                            season -= 1
-                            pendingLastEpisode = true
-                        }
-                    }
-                },
-                onNext = {
-                    val last = episodes.lastOrNull()?.episodeNumber ?: episode
-                    when {
-                        episode < last -> episode += 1
-                        season < (details?.numberOfSeasons ?: 0) -> {
-                            season += 1
-                            episode = 1
-                        }
-                    }
-                },
+                onPrevious = { step(false) },
+                onNext = { step(true) },
                 onResume = { overlayVisible = false },
                 onExit = onExit,
             )
         }
     }
 }
+
+/** What the page has reported about its video, and whether the viewer has acted. */
+private class PlaybackSignals {
+    var media: MediaSession? = null
+    var playing = false
+
+    /** Set once the viewer presses OK or Play, for the page now loaded. */
+    var pressed = false
+
+    fun reset() {
+        media = null
+        playing = false
+        pressed = false
+    }
+}
+
+private fun Context.toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
+/** Reloads allowed for one address, so a page that always crashes can't loop. */
+private const val MAX_RELOADS = 3
 
 /**
  * The playback surface, backed by **GeckoView** rather than the system WebView.
@@ -341,14 +387,72 @@ private fun PlayerScreen(
 @Composable
 private fun EmbedWebView(
     pageUrl: String,
+    playback: PlaybackSignals,
     focusable: Boolean,
     modifier: Modifier = Modifier,
     onSurfaceReady: (View?) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+
+    // Goes up each time the page's process dies. A new session in a new view:
+    // reopening the old one loads the page but never draws it.
+    var generation by remember { mutableIntStateOf(0) }
+    var reloads by remember(pageUrl) { mutableIntStateOf(0) }
+    // The page died while the app was off screen: reload on the way back, not
+    // now, or the film would start up behind the TV's home screen.
+    var reloadOnReturn by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START && reloadOnReturn) {
+                reloadOnReturn = false
+                generation++
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    key(generation) {
+        GeckoPage(
+            pageUrl = pageUrl,
+            playback = playback,
+            focusable = focusable,
+            modifier = modifier,
+            onSurfaceReady = onSurfaceReady,
+            onDied = {
+                when {
+                    !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) -> reloadOnReturn = true
+                    reloads < MAX_RELOADS -> {
+                        reloads++
+                        generation++
+                    }
+                    else -> context.toast("This player keeps stopping. Press Back to try another.")
+                }
+            },
+        )
+    }
+}
+
+/** One browser session and the view that shows it, for as long as its process lives. */
+@Composable
+private fun GeckoPage(
+    pageUrl: String,
+    playback: PlaybackSignals,
+    focusable: Boolean,
+    modifier: Modifier = Modifier,
+    onSurfaceReady: (View?) -> Unit = {},
+    onDied: () -> Unit,
+) {
+    val context = LocalContext.current
 
     val runtime = remember { GeckoEngine.runtime(context) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val currentUrl by rememberUpdatedState(pageUrl)
+    val died by rememberUpdatedState(onDied)
 
+    var view by remember { mutableStateOf<GeckoView?>(null) }
     val session = remember {
         GeckoSession(
             GeckoSessionSettings.Builder()
@@ -358,52 +462,106 @@ private fun EmbedWebView(
                 .allowJavascript(true)
                 .build(),
         ).apply {
-            open(runtime)
             navigationDelegate = object : GeckoSession.NavigationDelegate {
                 override fun onLoadRequest(
                     session: GeckoSession,
                     request: GeckoSession.NavigationDelegate.LoadRequest,
                 ): GeckoResult<AllowOrDeny> {
-                    // Ads try to replace the whole page; the player lives in a
-                    // frame, so only top-level navigation is worth refusing.
-                    if (!request.isDirectNavigation && request.target ==
-                        GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW
-                    ) {
-                        Log.i(PlayerActivity.TAG, "blocked popup: ${request.uri}")
+                    // Ads open windows, and send the whole page elsewhere. The
+                    // player lives in a frame, which never reaches this callback,
+                    // so all that may load here is the address we asked for,
+                    // whatever that redirects to, and its own host.
+                    val popup = request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW
+                    val ours = request.isDirectNavigation || request.isRedirect ||
+                        Uri.parse(request.uri).host == Uri.parse(currentUrl).host
+                    if (popup || !ours) {
+                        Log.i(PlayerActivity.TAG, "blocked ${if (popup) "popup" else "navigation"}: ${request.uri}")
                         return GeckoResult.deny()
                     }
                     return GeckoResult.allow()
                 }
             }
-            contentDelegate = object : GeckoSession.ContentDelegate {}
+            // On a TV with little memory Android kills the page's process
+            // mid-film. The session is closed by then and shows black until it
+            // is opened again.
+            contentDelegate = object : GeckoSession.ContentDelegate {
+                override fun onCrash(session: GeckoSession) {
+                    Log.w(PlayerActivity.TAG, "page process crashed")
+                    died()
+                }
+
+                override fun onKill(session: GeckoSession) {
+                    Log.w(PlayerActivity.TAG, "page process killed")
+                    died()
+                }
+            }
+            mediaSessionDelegate = object : MediaSession.Delegate {
+                override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
+                    playback.media = mediaSession
+                }
+
+                override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+                    playback.media = null
+                    playback.playing = false
+                }
+
+                override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                    playback.playing = true
+                    // A page still loading when Home was pressed starts by itself.
+                    if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) mediaSession.pause()
+                }
+
+                override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                    playback.playing = false
+                }
+            }
         }
     }
 
-    LaunchedEffect(pageUrl) {
-        Log.i(PlayerActivity.TAG, "gecko loading $pageUrl")
-        session.loadUri(pageUrl)
-    }
-
-    DisposableEffect(Unit) {
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                // Home, the TV's own menus, another app: the sound has to stop
+                // with the picture.
+                Lifecycle.Event.ON_STOP -> {
+                    playback.media?.pause()
+                    if (session.isOpen) session.setActive(false)
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (session.isOpen) session.setActive(true)
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        // From here, not the view's factory: that runs before the page this one
+        // replaces is disposed, whose null would then be the last word.
+        onSurfaceReady(view)
         onDispose {
+            lifecycle.removeObserver(observer)
             onSurfaceReady(null)
             session.close()
         }
     }
 
-    var view by remember { mutableStateOf<GeckoView?>(null) }
-
-    // Allowing autoplay only helps the <video> element. These providers also
-    // gate playback behind their own click-to-play overlay, which is a DOM
-    // button — no gesture, no film. So once the page has had a moment to lay
-    // itself out, press it: a synthetic tap in the middle, where that button
-    // sits. Harmless if playback already started, since the same spot toggles
-    // play/pause and this runs once per load.
     LaunchedEffect(pageUrl) {
+        Log.i(PlayerActivity.TAG, "gecko loading $pageUrl")
+        playback.reset()
+        if (!session.isOpen) session.open(runtime)
+        session.setActive(true)
+        session.loadUri(pageUrl)
+
+        // Allowing autoplay only helps the <video> element. These providers also
+        // gate playback behind their own click-to-play overlay, which is a DOM
+        // button — no gesture, no film. So once the page has had a moment to lay
+        // itself out, press it: a synthetic tap in the middle, where that button
+        // sits. The same spot pauses a film that is already running, so it is
+        // left alone if one is, or if the viewer got there first.
         delay(4_000)
-        view?.let {
+        val onScreen = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        if (onScreen && !playback.playing && !playback.pressed) {
             Log.i(PlayerActivity.TAG, "auto-play tap")
-            it.tapCentre()
+            view?.tapCentre()
         }
     }
 
@@ -418,6 +576,7 @@ private fun EmbedWebView(
                         keyCode == KeyEvent.KEYCODE_ENTER ||
                         keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
                     if (isSelect && event.action == KeyEvent.ACTION_UP) {
+                        playback.pressed = true
                         v.tapCentre()
                         true
                     } else {
@@ -425,7 +584,6 @@ private fun EmbedWebView(
                     }
                 }
                 view = this
-                onSurfaceReady(this)
             }
         },
         modifier = modifier,
@@ -549,7 +707,12 @@ private fun ControlsPanel(
             color = Muted,
             modifier = Modifier.padding(top = 16.dp, bottom = 6.dp),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Scrolls: an anime has five players, which is more than a row holds at
+        // the larger text sizes.
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             serverNames.forEachIndexed { index, name ->
                 TvChip(name, selected = index == activeServer, onClick = { onServer(index) })
             }

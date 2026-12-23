@@ -15,8 +15,8 @@ android {
         // WebView used for playback modern enough to autoplay reliably.
         minSdk 23
         targetSdk 34
-        versionCode 3
-        versionName '2.1'
+        versionCode 4
+        versionName '2.2'
 
         ndk {
             // Gecko ships a copy of its engine per ABI. The target televisions
@@ -50,6 +50,10 @@ android {
 
     packaging {
         resources.excludes += ['/META-INF/{AL2.0,LGPL2.1}']
+        // Gecko's library is 94 MB stored and about half that compressed. The
+        // APK is served from the site's `public/`, and GitHub refuses a file
+        // over 100 MB, so the download has to be the small form.
+        jniLibs.useLegacyPackaging = true
     }
 }
 

@@ -46,6 +46,7 @@ import com.chillflixvibes.tv.data.MediaType
 import com.chillflixvibes.tv.data.TmdbImage
 import com.chillflixvibes.tv.data.TmdbRepository
 import com.chillflixvibes.tv.data.WatchStore
+import com.chillflixvibes.tv.data.attempt
 import com.chillflixvibes.tv.player.PlayerActivity
 import com.chillflixvibes.tv.ui.components.ErrorState
 import com.chillflixvibes.tv.ui.components.FocusableCard
@@ -94,7 +95,7 @@ fun DetailScreen(
     val scope = rememberCoroutineScope()
 
     val detailsState = rememberLoad(type, id) { repo.details(type, id) }
-    val recommendations = rememberLoad(type, id) { runCatching { repo.recommendations(type, id) }.getOrDefault(emptyList()) }
+    val recommendations = rememberLoad(type, id) { attempt { repo.recommendations(type, id) }.getOrDefault(emptyList()) }
 
     // Refresh the resume position when returning from playback.
     val resumeTick = rememberResumeTick()
@@ -109,13 +110,14 @@ fun DetailScreen(
         is LoadState.Failed -> ErrorState(
             "Couldn't load this title. Check the TV's connection and try again.",
             modifier.fillMaxSize().background(Background),
+            onRetry = detailsState.retry,
         )
         is LoadState.Success -> {
             val details = detailsState.value
             val isSeries = type == MediaType.TV
             val seasonNumbers = details.airedSeasons.map { it.seasonNumber }
             val season = rememberLoad(id, selectedSeason, isSeries) {
-                if (isSeries) runCatching { repo.season(id, selectedSeason) }.getOrNull() else null
+                if (isSeries) attempt { repo.season(id, selectedSeason) }.getOrNull() else null
             }
             val episodes = (season as? LoadState.Success)?.value?.episodes.orEmpty()
 

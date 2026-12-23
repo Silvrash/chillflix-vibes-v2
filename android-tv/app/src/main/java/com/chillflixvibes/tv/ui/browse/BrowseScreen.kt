@@ -40,6 +40,7 @@ import com.chillflixvibes.tv.data.MediaType
 import com.chillflixvibes.tv.data.Section
 import com.chillflixvibes.tv.data.TmdbImage
 import com.chillflixvibes.tv.data.TmdbRepository
+import com.chillflixvibes.tv.data.attempt
 import com.chillflixvibes.tv.data.presetsFor
 import com.chillflixvibes.tv.ui.components.FocusableCard
 import com.chillflixvibes.tv.ui.components.Loading
@@ -48,6 +49,10 @@ import com.chillflixvibes.tv.ui.components.TvChip
 import com.chillflixvibes.tv.ui.components.requestFocusWhenReady
 import com.chillflixvibes.tv.ui.theme.Background
 import com.chillflixvibes.tv.ui.theme.Muted
+import kotlinx.coroutines.delay
+
+/** TMDB refuses any page past this, whatever total it reports. */
+private const val MAX_PAGE = 500
 
 /**
  * A section (Movies / TV Shows / Anime): the section's curated shelves as a row
@@ -87,16 +92,22 @@ fun BrowseScreen(
 
     LaunchedEffect(section, presetIndex, page) {
         loading = true
-        runCatching { repo.discover(preset.type, preset.filters, page) }
-            .onSuccess { response ->
+        // The same page until it arrives: moving on from a failed one would
+        // leave its titles out of the grid for good.
+        while (true) {
+            val response = attempt { repo.discover(preset.type, preset.filters, page) }.getOrNull()
+            if (response != null) {
                 // De-dupe: TMDB can repeat a title across pages when sorting by
                 // popularity, and duplicate keys crash a lazy grid.
                 val existing = items.mapTo(HashSet()) { it.id }
                 items += response.results.filter { existing.add(it.id) }
-                totalPages = response.totalPages
+                totalPages = response.totalPages.coerceAtMost(MAX_PAGE)
                 failed = false
+                break
             }
-            .onFailure { failed = true }
+            failed = true
+            delay(5_000)
+        }
         loading = false
     }
 
@@ -135,7 +146,7 @@ fun BrowseScreen(
         }
 
         when {
-            items.isEmpty() && loading -> Loading()
+            items.isEmpty() && loading && !failed -> Loading()
             items.isEmpty() && failed -> EmptyState("Couldn't load ${preset.name}. Check the TV's connection.")
             items.isEmpty() -> EmptyState("Nothing matched ${preset.name}.")
             else -> LazyVerticalGrid(

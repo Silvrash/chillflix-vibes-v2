@@ -1,5 +1,6 @@
 package com.chillflixvibes.tv.ui.components
 
+import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -30,9 +31,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,15 +50,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import coil.compose.AsyncImage
+import com.chillflixvibes.tv.data.FRESH_FOR_MS
 import com.chillflixvibes.tv.data.MediaItem
 import com.chillflixvibes.tv.data.MediaType
 import com.chillflixvibes.tv.data.TmdbImage
+import com.chillflixvibes.tv.data.attempt
 import com.chillflixvibes.tv.ui.theme.Background
 import com.chillflixvibes.tv.ui.theme.CardShape
 import com.chillflixvibes.tv.ui.theme.ControlShape
@@ -95,17 +103,55 @@ private const val FOCUS_MS = 160
 sealed interface LoadState<out T> {
     data object Loading : LoadState<Nothing>
     data class Success<T>(val value: T) : LoadState<T>
-    data class Failed(val error: Throwable) : LoadState<Nothing>
+    /** [retry] runs the same load again. */
+    class Failed(val error: Throwable, val retry: () -> Unit) : LoadState<Nothing>
 }
 
-/** Runs [loader] whenever [keys] change and exposes it as Compose state. */
+/**
+ * Runs [loader] whenever [keys] change and exposes it as Compose state.
+ *
+ * The state belongs to its keys, so new ones read as loading at once rather
+ * than showing the previous answer for a frame. Coming back to the app after an
+ * hour loads again behind what is already on screen.
+ */
 @Composable
 fun <T> rememberLoad(vararg keys: Any?, loader: suspend () -> T): LoadState<T> {
-    val state = produceState<LoadState<T>>(LoadState.Loading, keys = keys) {
-        value = LoadState.Loading
-        value = runCatching { loader() }.fold({ LoadState.Success(it) }, { LoadState.Failed(it) })
+    var state by remember(*keys) { mutableStateOf<LoadState<T>>(LoadState.Loading) }
+    var tries by remember(*keys) { mutableIntStateOf(0) }
+    val freshness = rememberFreshness()
+    LaunchedEffect(*keys, tries, freshness) {
+        attempt { loader() }
+            .onSuccess { state = LoadState.Success(it) }
+            .onFailure { failure ->
+                if (state !is LoadState.Success) {
+                    state = LoadState.Failed(failure) {
+                        state = LoadState.Loading
+                        tries++
+                    }
+                }
+            }
     }
-    return state.value
+    return state
+}
+
+/** Goes up when the app returns to the screen after its data has gone stale. */
+@Composable
+private fun rememberFreshness(): Int {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var count by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycle) {
+        var loadedAt = SystemClock.elapsedRealtime()
+        val observer = LifecycleEventObserver { _, event ->
+            val now = SystemClock.elapsedRealtime()
+            if (event == Lifecycle.Event.ON_RESUME && now - loadedAt >= FRESH_FOR_MS) {
+                loadedAt = now
+                count++
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    return count
 }
 
 // ------------------------------------------------------------------- surfaces
@@ -137,14 +183,21 @@ fun Loading(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun ErrorState(message: String, modifier: Modifier = Modifier) {
+fun ErrorState(message: String, modifier: Modifier = Modifier, onRetry: (() -> Unit)? = null) {
+    val retryFocus = remember { FocusRequester() }
     Box(modifier.fillMaxSize().padding(ScreenPadding), contentAlignment = Alignment.Center) {
-        Text(
-            message,
-            style = MaterialTheme.typography.bodyLarge,
-            color = Muted,
-            textAlign = TextAlign.Center,
-        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodyLarge,
+                color = Muted,
+                textAlign = TextAlign.Center,
+            )
+            if (onRetry != null) {
+                TvButton("Try again", onClick = onRetry, modifier = Modifier.padding(top = 20.dp), focusRequester = retryFocus)
+                LaunchedEffect(Unit) { retryFocus.requestFocusWhenReady() }
+            }
+        }
     }
 }
 

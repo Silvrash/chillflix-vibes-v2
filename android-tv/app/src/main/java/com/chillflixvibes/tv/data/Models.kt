@@ -127,18 +127,29 @@ data class MediaDetails(
     val airedSeasons: List<Season> get() = seasons.filter { it.seasonNumber > 0 }
 
     /**
-     * Japanese animation streams from a different provider (keyed by AniList
-     * id), so it's detected the same way the web app does it.
+     * Anime streams from its own providers (keyed by AniList id), so it's
+     * detected the same way the web app does it: animation, in one of the
+     * languages `lib/tmdb/anime.ts` lists.
      */
     val isAnime: Boolean
-        get() = genres.any { it.id == 16 } && originalLanguage == "ja"
+        get() = genres.any { it.id == 16 } && originalLanguage in ANIME_LANGUAGES
 }
+
+/** Japanese, and Chinese for donghua — `ANIME_LANGUAGES` in `lib/tmdb/anime.ts`. */
+val ANIME_LANGUAGES = listOf("ja", "zh")
 
 @Serializable
 data class AnimeIds(
     @SerialName("anilistId") val anilistId: Int? = null,
     @SerialName("malId") val malId: Int? = null,
-)
+    val source: String? = null,
+) {
+    /**
+     * Found by title because the anime index has no row for the show. The site
+     * moves vidlink up to second for these; see `getAnimeServers`.
+     */
+    val unmapped: Boolean get() = source == "anilist-title"
+}
 
 /** Builds a TMDB CDN image URL — the Kotlin twin of `getTMDBImageUrl`. */
 object TmdbImage {
