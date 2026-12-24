@@ -111,8 +111,7 @@ let homeShelves: [Preset] = {
 /// URL itself — so this app never constructs one. It only needs the labels and
 /// the id of the chosen player, mirroring `data/Streams.kt`.
 ///
-/// The id names the *provider* and the label its *position*, numbered as on the
-/// site. The id strings are shared with the site and the TV app and must match
+/// The label is the provider's own name, spelled as on the site. The id strings are shared with the site and the TV app and must match
 /// them exactly.
 struct PlayerChoice: Identifiable, Hashable, Sendable {
     let id: String
@@ -129,9 +128,18 @@ func players(for type: MediaType, isAnime: Bool, ids: AnimeIds?) -> [PlayerChoic
         lineup = (ids.malId == nil ? [] : ["zokoanime"]) + ["megaplay", "animepahe", "vidnest"]
         lineup.insert("vidlink", at: ids.unmapped ? 1 : lineup.count)
     }
-    let numerals = ["I", "II", "III", "IV", "V"]
-    return zip(lineup, numerals).map { PlayerChoice(id: $0, label: "Player \($1)") }
+    return lineup.map { PlayerChoice(id: $0, label: playerNames[$0] ?? $0) }
 }
+
+private let playerNames = [
+    "vidlink": "VidLink",
+    "vidsrc-embed": "VidSrc",
+    "vidsrc-to": "VidSrc.to",
+    "zokoanime": "ZokoAnime",
+    "megaplay": "MegaPlay",
+    "animepahe": "AnimePahe",
+    "vidnest": "VidNest",
+]
 
 /// Whether the player's page may replace itself with this address. An ad that
 /// sets `top.location` would otherwise take the film's place, so the page only

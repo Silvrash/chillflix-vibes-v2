@@ -1105,36 +1105,26 @@ function seasonOptions(listed: number[], season: number) {
  */
 function ServerTabs({ servers, value, onChange }: { servers: StreamServer[]; value: string; onChange: (id: string) => void }) {
   return (
-    // Three labels at the desktop size overflow a 375px screen, and wrapping
-    // them breaks one control into two ragged rows. On phones the group instead
-    // takes the full width, sharing it equally between the short form of each
-    // name, so it stays a single row of pills inside one border.
-    <div className="flex w-full items-center gap-0.5 rounded-xl border border-white/10 bg-white/[0.04] p-0.5 sm:w-auto">
+    // Five names at the desktop size overflow a 375px screen, and wrapping them
+    // breaks one control into two ragged rows. On phones the pills are smaller
+    // and each as wide as its name needs; a narrower screen scrolls the row.
+    <div className="no-scrollbar flex w-full items-center gap-0.5 overflow-x-auto rounded-xl border border-white/10 bg-white/[0.04] p-0.5 sm:w-auto">
       {servers.map((srv) => (
         <button
           key={srv.id}
           type="button"
           onClick={() => onChange(srv.id)}
-          // The visible label is shortened on phones, so the full name is spelled
-          // out here — it is what the control is announced as at either size.
-          aria-label={srv.name}
           aria-pressed={srv.id === value}
           className={cn(
-            "flex-1 basis-0 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-center text-xs font-semibold transition-colors sm:flex-none sm:px-3.5 sm:text-[13px]",
+            "flex-auto whitespace-nowrap rounded-lg px-1.5 py-1.5 text-center text-[11px] font-semibold transition-colors sm:flex-none sm:px-3.5 sm:text-[13px]",
             srv.id === value ? "bg-white text-black" : "text-muted hover:bg-white/10 hover:text-white",
           )}
         >
-          <span className="sm:hidden">{shortServerName(srv.name)}</span>
-          <span className="hidden sm:inline">{srv.name}</span>
+          {srv.name}
         </button>
       ))}
     </div>
   );
-}
-
-/** Beside its siblings, "Player II" is carried by "II" — every name starts with the same word. */
-function shortServerName(name: string) {
-  return name.replace(/^player\s+/i, "");
 }
 
 /**

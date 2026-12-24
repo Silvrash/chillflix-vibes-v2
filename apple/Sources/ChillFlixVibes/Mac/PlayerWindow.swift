@@ -146,9 +146,8 @@ struct PlayerWindow: View {
     private var chipRow: some View {
         HStack(spacing: 6) {
             ForEach(choices) { choice in
-                Button(shortLabel(choice)) { picked = choice }
+                Button(choice.label) { picked = choice }
                     .buttonStyle(ChipButtonStyle(selected: choice == player))
-                    .help(choice.label)
             }
         }
         .padding(6)
@@ -180,14 +179,6 @@ struct PlayerWindow: View {
         .fixedSize()
         .glass(radius: Metric.panelRadius, fill: Color.black.opacity(0.45))
         .help("Player")
-    }
-
-    /// "Player II" reads as "II" here. Trimmed rather than renamed at the
-    /// source: the lineup's labels are shared with the site and the other
-    /// clients, and this is the one surface short of room for them.
-    private func shortLabel(_ choice: PlayerChoice) -> String {
-        guard choice.label.hasPrefix("Player ") else { return choice.label }
-        return String(choice.label.dropFirst("Player ".count))
     }
 }
 

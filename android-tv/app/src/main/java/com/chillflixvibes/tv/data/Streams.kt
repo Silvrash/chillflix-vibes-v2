@@ -13,8 +13,8 @@ package com.chillflixvibes.tv.data
  */
 data class Player(
     val id: String,
-    /** Assigned by [numbered] from where the player sits in the lineup. */
-    val label: String = "",
+    /** The provider's own name, spelled as on the site. */
+    val label: String,
     /**
      * The provider's own addresses, for the direct route. Null for the players
      * keyed by an anime id: those number episodes per AniList entry, and only
@@ -35,9 +35,6 @@ data class Player(
  * The same strings are spelled out in `lib/streaming/vidsrc.ts` on the site and
  * in `Data/Catalogue.swift` in the Mac app. They travel between the three as
  * `?player=`, so they cannot drift apart.
- *
- * The labels are the position, numbered as on the site: which provider sits
- * there is not something to put on a button.
  */
 const val PLAYER_VIDLINK = "vidlink"
 const val PLAYER_VIDSRC_EMBED = "vidsrc-embed"
@@ -58,26 +55,24 @@ private const val VIDLINK_OPTIONS =
 // id keeps the old name because stored preferences and the site both use it.
 private val VidSrcEmbed = Player(
     id = PLAYER_VIDSRC_EMBED,
+    label = "VidSrc",
     movieUrl = { id -> "https://vidsrc.sh/embed/movie?tmdb=$id&ds_lang=$LANGUAGE" },
     episodeUrl = { id, s, e -> "https://vidsrc.sh/embed/tv?tmdb=$id&season=$s&episode=$e&ds_lang=$LANGUAGE" },
 )
 
 private val VidLink = Player(
     id = PLAYER_VIDLINK,
+    label = "VidLink",
     movieUrl = { id -> "https://vidlink.pro/movie/$id?$VIDLINK_OPTIONS" },
     episodeUrl = { id, s, e -> "https://vidlink.pro/tv/$id/$s/$e?$VIDLINK_OPTIONS" },
 )
 
 private val VidSrcTo = Player(
     id = PLAYER_VIDSRC_TO,
+    label = "VidSrc.to",
     movieUrl = { id -> "https://vidsrc.to/embed/movie/$id?ds_lang=$LANGUAGE" },
     episodeUrl = { id, s, e -> "https://vidsrc.to/embed/tv/$id/$s/$e?ds_lang=$LANGUAGE" },
 )
-
-private val NUMERALS = listOf("I", "II", "III", "IV", "V")
-
-private fun numbered(vararg players: Player): List<Player> =
-    players.mapIndexed { index, player -> player.copy(label = "Player ${NUMERALS[index]}") }
 
 /**
  * The lineup for a title. Anime follows `getAnimeServers` on the site: ZokoAnime
@@ -87,14 +82,14 @@ private fun numbered(vararg players: Player): List<Player> =
 fun playersFor(type: MediaType, isAnime: Boolean, ids: AnimeIds?): List<Player> {
     if (isAnime && ids?.anilistId != null) {
         val anime = listOfNotNull(
-            Player(PLAYER_ZOKOANIME).takeIf { ids.malId != null },
-            Player(PLAYER_MEGAPLAY),
-            Player(PLAYER_ANIMEPAHE),
-            Player(PLAYER_VIDNEST),
+            Player(PLAYER_ZOKOANIME, "ZokoAnime").takeIf { ids.malId != null },
+            Player(PLAYER_MEGAPLAY, "MegaPlay"),
+            Player(PLAYER_ANIMEPAHE, "AnimePahe"),
+            Player(PLAYER_VIDNEST, "VidNest"),
         )
         val at = if (ids.unmapped) 1 else anime.size
-        return numbered(*(anime.take(at) + VidLink + anime.drop(at)).toTypedArray())
+        return anime.take(at) + VidLink + anime.drop(at)
     }
     // Movies drop the least reliable provider.
-    return if (type == MediaType.TV) numbered(VidLink, VidSrcEmbed, VidSrcTo) else numbered(VidLink, VidSrcEmbed)
+    return if (type == MediaType.TV) listOf(VidLink, VidSrcEmbed, VidSrcTo) else listOf(VidLink, VidSrcEmbed)
 }
